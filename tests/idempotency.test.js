@@ -36,7 +36,6 @@ const knownBad = [
   'mvp-v1.17.3.css',
   'my-internet-v1.0.0.css',
   'obsidian-colored-sidebar-v2.0.0.css',
-  'obsidian-notebook-themes-v2.2.3.css',
   'patternfly-v6.5.2.css',
   'picnic-v7.1.0.css',
   'portfolio-template-v0.0.0.css',

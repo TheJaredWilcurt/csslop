@@ -3,6 +3,7 @@
  */
 
 import { deduplicateDeclarations } from '../../declarations/process.js';
+import { expandDecomposableIsSelector } from '../selectors.js';
 
 import { canFoldMediaIntoRule } from './at-rules.js';
 import {
@@ -23,11 +24,13 @@ function buildSelectorKey (rule) {
   if (!rule.selectors) {
     return '';
   }
+  // A decomposable `:is()` selects exactly what its parts select, so it is keyed by them
+  const selectors = rule.selectors.flatMap(expandDecomposableIsSelector);
   // Most rules have a single selector, which is already its own sorted list
-  if (rule.selectors.length === 1) {
-    return normalizeSelector(rule.selectors[0]);
+  if (selectors.length === 1) {
+    return normalizeSelector(selectors[0]);
   }
-  return rule.selectors
+  return selectors
     .map((selector) => {
       return normalizeSelector(selector);
     })

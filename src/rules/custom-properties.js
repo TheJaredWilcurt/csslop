@@ -3,6 +3,7 @@
  */
 
 import { tokenizeCssValue } from '../parser/tokenizer.js';
+import { shortenNumericText } from '../value/numbers.js';
 import { formatCompactNumber } from '../value/shared.js';
 
 /**
@@ -34,6 +35,83 @@ function removeSpacesAfterCommasInsideFunctions (value) {
     }
   }
   return result;
+}
+
+/**
+ * The operators that may be written with no whitespace on either side of them,
+ * since neither one needs the tokens around it kept apart.
+ *
+ * @type {Set<string>}
+ */
+const MULTIPLICATIVE_OPERATORS = new Set(['*', '/']);
+
+/**
+ * Reports whether a token is a `*` or `/` operator.
+ *
+ * @param  {object}  [token]  The token to test, when there is one.
+ * @return {boolean}          Whether the token is a multiplicative operator.
+ */
+function isMultiplicativeOperator (token) {
+  return token?.type === 'delim' && MULTIPLICATIVE_OPERATORS.has(token.text);
+}
+
+/**
+ * Reports whether the whitespace between two tokens may be dropped because one
+ * of them is a `*` or `/` operator. A `/` directly followed by a `*` is kept
+ * apart, since written together they would open a comment.
+ *
+ * @param  {object}  [previousToken]  The token before the whitespace, when there is one.
+ * @param  {object}  [nextToken]      The token after the whitespace, when there is one.
+ * @return {boolean}                  Whether the whitespace may be dropped.
+ */
+function isRemovableOperatorSpacing (previousToken, nextToken) {
+  const opensComment = previousToken?.text === '/' && nextToken?.text === '*';
+  return (isMultiplicativeOperator(previousToken) || isMultiplicativeOperator(nextToken)) && !opensComment;
+}
+
+/**
+ * Reports, for each token of a value, whether it sits inside a function call.
+ * A bare parenthesis does not open a function, so the whitespace inside
+ * `( var(--x) * 2 )` is still a token that must be kept.
+ *
+ * @param  {Array} tokens  The tokens the value was read as.
+ * @return {Array}         One boolean per token, true when a function call encloses it.
+ */
+function markTokensInsideFunctions (tokens) {
+  const openGroupsAreFunctions = [];
+  return tokens.map((token) => {
+    if (token.type === 'function') {
+      openGroupsAreFunctions.push(true);
+    } else if (token.text === '(') {
+      openGroupsAreFunctions.push(false);
+    } else if (token.text === ')') {
+      openGroupsAreFunctions.pop();
+    }
+    return openGroupsAreFunctions.includes(true);
+  });
+}
+
+/**
+ * Removes the whitespace on either side of a `*` or `/` inside a function in a
+ * custom property value, so that `calc(var(--y) * 2)` becomes `calc(var(--y)*2)`.
+ * The value is read token by token, so only whitespace that separates an
+ * operator from its neighbors is touched.
+ *
+ * @param  {string} value  The whitespace-collapsed custom property value.
+ * @return {string}        The value with the spaces around its operators removed.
+ */
+function removeSpacesAroundMultiplicativeOperators (value) {
+  const tokens = tokenizeCssValue(value);
+  const insideFunctions = markTokensInsideFunctions(tokens);
+  return tokens.map((token, index) => {
+    if (token.type !== 'whitespace' || !insideFunctions[index]) {
+      return token.text;
+    }
+    if (isRemovableOperatorSpacing(tokens[index - 1], tokens[index + 1])) {
+      return '';
+    }
+    return token.text;
+  }).join('');
 }
 
 /**
@@ -120,19 +198,26 @@ function hasSameTokenBoundaries (tokens, rewrittenTokens) {
  * Writes every number in a custom property value the shortest way it can be
  * written. A custom property holds an arbitrary token sequence, so the value
  * is walked token by token: only the tokens that state a number are rewritten,
- * leaving strings, urls, and hash tokens exactly as the author wrote them.
+ * leaving strings, urls, and hash tokens exactly as the author wrote them. A
+ * dimension or percentage inside a function may also use scientific notation,
+ * since its unit keeps it a `<number>`.
  *
  * @param  {string} value  The custom property value string.
  * @return {string}        The value with its numbers shortened.
  */
 function shortenNumbers (value) {
   const tokens = tokenizeCssValue(value);
+  const insideFunctions = markTokensInsideFunctions(tokens);
   const rewritten = tokens
-    .map((token) => {
+    .map((token, index) => {
       if (!NUMERIC_TOKEN_TYPES.has(token.type)) {
         return token.text;
       }
-      return shortenNumericToken(token.text);
+      const decimalSpelling = shortenNumericToken(token.text);
+      if (insideFunctions[index] && token.type !== 'number') {
+        return shortenNumericText(decimalSpelling, true);
+      }
+      return decimalSpelling;
     })
     .join('');
   // An unchanged value keeps its token boundaries, so it need not be re-read
@@ -168,8 +253,9 @@ function processCustomPropertyComments (value) {
 /**
  * Collapses whitespace in a custom property value while preserving
  * token boundaries. Each whitespace sequence is reduced to a single
- * space, spaces after commas inside function calls are removed, and
- * every number is written the shortest way it can be.
+ * space, spaces after commas inside function calls are removed, spaces
+ * around `*` and `/` operators inside function calls are removed, and every
+ * number inside a function is written the shortest way it can be.
  *
  * @param  {string} value  The raw custom property value string.
  * @return {string}        The minified custom property value.
@@ -179,7 +265,9 @@ function computeCollapsedCustomPropertyValue (value) {
   let collapsed = value.replace(/\s+/g, ' ');
   // Remove spaces after commas only inside function calls (e.g. var(--bar, 1.5) → var(--bar,1.5))
   collapsed = removeSpacesAfterCommasInsideFunctions(collapsed);
-  // Shorten decimals (e.g. 0.5 → .5, -0.020em → -.02em)
+  // Remove spaces around multiplication and division (e.g. calc(var(--y) * 2) → calc(var(--y)*2))
+  collapsed = removeSpacesAroundMultiplicativeOperators(collapsed);
+  // Shorten decimals and dimensions (e.g. 0.5 → .5, -0.020em → -.02em, 1000px → 1e3px)
   collapsed = shortenNumbers(collapsed);
   return collapsed;
 }

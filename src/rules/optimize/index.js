@@ -2,6 +2,7 @@
  * @file Optimizes CSS rule structures by merging selectors, deduplicating keyframes, nesting flat rules, and consolidating `@media` and `@layer` blocks.
  */
 
+import { collapseBorderTrioWithPerEdgeOverrides } from '../../declarations/border.js';
 import { deduplicateDeclarations } from '../../declarations/process.js';
 import { stringifyRule } from '../stringify.js';
 
@@ -109,19 +110,21 @@ function cloneSyntaxTree (value) {
 
 /**
  * Drops the declarations that a later declaration of the same property makes
- * redundant, so rules that only differ by such duplicates can still merge.
+ * redundant, and writes a border trio as the `border` shorthand, so rules that
+ * only differ by such duplicates or spellings can still merge.
  *
- * @param  {Array} rules  The AST rule nodes to deduplicate.
- * @return {Array}        A new array of rules with their redundant declarations removed.
+ * @param  {Array}  rules    The AST rule nodes to deduplicate.
+ * @param  {object} context  The minification context with the stylesheet's declared properties.
+ * @return {Array}           A new array of rules with their redundant declarations removed.
  */
-function deduplicateRuleDeclarations (rules) {
+function deduplicateRuleDeclarations (rules, context) {
   return rules.map((rule) => {
     if (rule.type !== 'rule' || !rule.declarations) {
       return rule;
     }
     return {
       ...rule,
-      declarations: deduplicateDeclarations(rule.declarations)
+      declarations: collapseBorderTrioWithPerEdgeOverrides(deduplicateDeclarations(rule.declarations), context)
     };
   });
 }
@@ -229,8 +232,8 @@ function mergeByDeclarationsWithCheckpoint (rules) {
  */
 const OPTIMIZATION_PASSES = [
   {
-    run: function (rules) {
-      return deduplicateRuleDeclarations(expandPureNestedRules(rules));
+    run: function (rules, context) {
+      return deduplicateRuleDeclarations(expandPureNestedRules(rules), context);
     }
   },
   {
