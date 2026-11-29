@@ -13,7 +13,8 @@ import {
 import {
   BORDER_EDGE_PROPERTIES,
   CSS_WIDE_KEYWORDS,
-  expandToLeafProperties
+  expandToLeafProperties,
+  getOverridesOf
 } from './config.js';
 import { collectDeclaredProperties } from './lookup.js';
 import { resetsPropertyDeclaredElsewhere } from './reset-hazards.js';
@@ -131,17 +132,23 @@ function findLastDeclarationIndex (declarations, property) {
 }
 
 /**
- * Rewrites a border trio into a shorthand and overrides for components that
- * differ by edge. Only shorter rewrites with uniform importance are used.
+ * Rewrites a border trio into a `border` shorthand, plus overrides for any
+ * components that differ by edge. Only shorter rewrites with uniform importance
+ * are used.
  *
  * @param  {Array}  declarations  The declarations of a single rule.
  * @param  {object} context       The minification context with the stylesheet's declared properties.
  * @return {Array}                The declarations, with the trio rewritten when it is shorter.
  */
 function collapseBorderTrioWithPerEdgeOverrides (declarations, context) {
+  const declaredProperties = collectDeclaredProperties(declarations);
   // The `border` shorthand also resets `border-image`, so the trio stays as it
-  // is when another rule of the stylesheet relies on that value.
-  if (resetsPropertyDeclaredElsewhere('border', collectDeclaredProperties(declarations), context)) {
+  // is when another rule of the stylesheet relies on that value, or when this
+  // rule states it, since a shorthand placed after it would discard it.
+  const statesResetProperty = [...getOverridesOf('border')].some((property) => {
+    return declaredProperties.has(property);
+  });
+  if (statesResetProperty || resetsPropertyDeclaredElsewhere('border', declaredProperties, context)) {
     return declarations;
   }
 
@@ -185,11 +192,8 @@ function collapseBorderTrioWithPerEdgeOverrides (declarations, context) {
     return value.replace('!important', '').trim();
   });
   const componentsByProperty = [width, style, color].map(splitTopLevelComponents);
-  const hasPerEdgeComponents = componentsByProperty.some((components) => {
-    return components.length > 1;
-  });
   const allComponents = componentsByProperty.flat();
-  if (!hasPerEdgeComponents || hasSubstitutedParts(allComponents)) {
+  if (hasSubstitutedParts(allComponents)) {
     return declarations;
   }
   const usesCssWideKeyword = allComponents.some((value) => {

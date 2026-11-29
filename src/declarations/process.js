@@ -347,6 +347,53 @@ function findUnprefixedTwinPosition (survivors, propertyName) {
 }
 
 /**
+ * Matches the vendor prefix at the start of a property name, such as `-webkit-`.
+ *
+ * @type {RegExp}
+ */
+const VENDOR_PREFIX_PATTERN = /^-[a-z]+-/;
+
+/**
+ * Minifies a vendor-prefixed declaration's value as the unprefixed property it
+ * spells, so that `-webkit-transition: background 300ms` compares equal to
+ * `transition: background .3s` once the value optimizations of `transition`
+ * apply to it.
+ *
+ * @param  {object} declaration  The vendor-prefixed declaration object.
+ * @return {string}              The value minified under the unprefixed property name.
+ */
+function minifyValueAsUnprefixedProperty (declaration) {
+  const unprefixedProperty = declaration.property.replace(VENDOR_PREFIX_PATTERN, '');
+  return minifyValue({ ...declaration, property: unprefixedProperty });
+}
+
+/**
+ * Reports whether a declaration that survives after a position writes to a
+ * longhand that a property also writes. The `all` shorthand writes every
+ * property, and an entry without a property name, such as a nested rule, may
+ * write anything, so both count.
+ *
+ * @param  {object}  survivors  The surviving-declaration bookkeeping.
+ * @param  {number}  position   The position the property was last set at.
+ * @param  {string}  property   The property name that was set.
+ * @return {boolean}            Whether a survivor after the position writes to one of the property's longhands.
+ */
+function isWrittenAfter (survivors, position, property) {
+  const writtenLonghands = expandToLeafProperties(property);
+  return survivors.slots.slice(position + 1).some((slot) => {
+    if (!slot) {
+      return false;
+    }
+    if (!slot.property || slot.property === 'all') {
+      return true;
+    }
+    return [...expandToLeafProperties(slot.property)].some((longhand) => {
+      return writtenLonghands.has(longhand);
+    });
+  });
+}
+
+/**
  * Removes declarations that a later declaration for the same property makes
  * redundant, including vendor-prefixed duplicates, while keeping intentional
  * fallbacks for values that use modern syntax.
@@ -387,7 +434,7 @@ function deduplicateDeclarations (declarations) {
     // form is dead code for browsers that read the unprefixed one
     if (propertyName.startsWith('-') && !propertyName.startsWith('--')) {
       const twinPosition = findUnprefixedTwinPosition(survivors, propertyName);
-      if (twinPosition !== -1 && minifyValue(survivors.slots[twinPosition]) === minifiedValue) {
+      if (twinPosition !== -1 && minifyValue(survivors.slots[twinPosition]) === minifyValueAsUnprefixedProperty(declaration)) {
         continue;
       }
     }
@@ -401,7 +448,7 @@ function deduplicateDeclarations (declarations) {
     }
 
     for (const prefixedPosition of prefixedPositions) {
-      const prefixedValue = minifyValue(survivors.slots[prefixedPosition]);
+      const prefixedValue = minifyValueAsUnprefixedProperty(survivors.slots[prefixedPosition]);
       if (minifiedValue === prefixedValue) {
         dropDeclaration(survivors, prefixedPosition);
       }
@@ -427,6 +474,12 @@ function deduplicateDeclarations (declarations) {
       const previousValue = minifyValue(survivors.slots[previousPosition]);
 
       if (previousValue.includes('!important') && !minifiedValue.includes('!important')) {
+        continue;
+      }
+
+      // An identical declaration that nothing after the earlier one writes to
+      // already holds its value, so the earlier one keeps its place
+      if (minifiedValue === previousValue && !isWrittenAfter(survivors, previousPosition, propertyName)) {
         continue;
       }
 

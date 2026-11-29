@@ -669,6 +669,26 @@ function readWholeSelectorIsParts (selector) {
 }
 
 /**
+ * Writes a bare `:is()` selector out as the selectors it stands for, when its
+ * arguments can be decomposed into a plain selector list. Such a selector
+ * matches exactly the elements its parts match, so the parts can stand in for
+ * it wherever selectors are compared.
+ *
+ * @param  {string} selector  A minified CSS selector string.
+ * @return {Array}            The selectors the selector stands for, or the selector alone when it cannot be decomposed.
+ */
+function expandDecomposableIsSelector (selector) {
+  const parts = readWholeSelectorIsParts(selector.trim());
+  if (!parts) {
+    return [selector];
+  }
+  const trimmedParts = parts.map((part) => {
+    return part.trim();
+  });
+  return canDecomposeIsSelector(trimmedParts) ? trimmedParts : [selector];
+}
+
+/**
  * Processes a selector by unwrapping redundant single-argument `:is()`
  * functions within it, then — for bare `:is()` selectors (where `:is()` is the
  * entire selector) — merging `:link`+`:visited` into `:any-link`,
@@ -790,6 +810,7 @@ function combineLegacyAnySelectors (selectors) {
 export {
   combineLegacyAnySelectors,
   containsPseudoElement,
+  expandDecomposableIsSelector,
   findNextFunctionCallOutsideStrings,
   flattenNestingParentIsSelector,
   isUniversallyRecognizableSelector,
