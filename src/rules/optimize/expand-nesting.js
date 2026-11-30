@@ -41,7 +41,7 @@ function expandNestedRuleBodies (rules) {
       if (canFlattenSelf && isSelfRule && !encounteredNestedContent) {
         return entry.declarations || [];
       }
-      if (entry.type !== 'declaration' && entry.type !== 'comment') {
+      if (entry.type !== 'declaration') {
         encounteredNestedContent = true;
       }
       if (entry.type === 'rule' && rule.selectors.length === 1) {

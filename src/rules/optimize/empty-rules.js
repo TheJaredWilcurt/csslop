@@ -10,9 +10,10 @@ const EMPTY_GROUPING_RULE_TYPES = new Set([
 
 /**
  * Determines whether a rule is effectively empty, containing no meaningful
- * CSS output after minification. A rule is effectively empty when it has
- * no declarations, or all of its entries are whitespace, non-important
- * comments, or recursively empty nested rules.
+ * CSS output after minification. A style rule is effectively empty when it
+ * has no declarations, or all of its entries are recursively empty nested
+ * rules. A grouping rule is effectively empty when all of its entries are
+ * non-important comments or recursively empty rules.
  *
  * @param  {object}  rule  The AST rule node to evaluate.
  * @return {boolean}       True if the rule produces no CSS output.
@@ -24,13 +25,7 @@ function isRuleEffectivelyEmpty (rule) {
       return true;
     }
     return entries.every((entry) => {
-      if (entry.type === 'comment') {
-        return !entry.comment?.startsWith('!');
-      }
-      if (entry.type === 'rule') {
-        return isRuleEffectivelyEmpty(entry);
-      }
-      return false;
+      return entry.type === 'rule' && isRuleEffectivelyEmpty(entry);
     });
   }
   if (!EMPTY_GROUPING_RULE_TYPES.has(rule.type) || !Array.isArray(rule.rules)) {

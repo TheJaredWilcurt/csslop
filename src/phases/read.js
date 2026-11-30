@@ -1,9 +1,10 @@
 /**
- * @file Preprocesses CSS declaration blocks by converting Unicode escape sequences to their literal characters before parsing.
+ * @file The first phase of minification: reads the raw CSS into an abstract syntax tree, after converting the Unicode escape sequences of its declaration blocks to the characters they stand for.
  */
 
-import { isUnicodeCharset } from './context.js';
-import { resolveUnicodeEscape } from './utilities.js';
+import { isUnicodeCharset } from '../context.js';
+import { parse } from '../parser/index.js';
+import { resolveUnicodeEscape } from '../utilities.js';
 
 /**
  * Converts CSS Unicode escape sequences inside declaration blocks to their
@@ -33,4 +34,17 @@ function preprocessDeclarationBlocks (css) {
   });
 }
 
-export { preprocessDeclarationBlocks };
+/**
+ * Reads a stylesheet into the list of its top-level AST entries. The parser
+ * drops every comment as it reads it, other than the important comments
+ * written between rules, so no later phase has to step over comments.
+ *
+ * @param  {string} source  The raw CSS string.
+ * @return {Array}          The top-level AST entries of the stylesheet.
+ */
+function readStylesheet (source) {
+  const ast = parse(preprocessDeclarationBlocks(source), { silent: true });
+  return ast.stylesheet.rules;
+}
+
+export { readStylesheet };

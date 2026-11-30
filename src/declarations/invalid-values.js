@@ -5,6 +5,8 @@
 import { tokenizeCssValue } from '../parser/tokenizer.js';
 import { isCustomProperty } from '../utilities.js';
 import { namedColors, systemColors } from '../value/color/named.js';
+import { minifyValue } from '../value/minify.js';
+import { hasInvalidQuotesCount } from '../value/quotes.js';
 
 import { CSS_WIDE_KEYWORDS } from './config.js';
 
@@ -99,9 +101,8 @@ function hasUnparsableColorTokens (property, value) {
 
 /**
  * Memoizes whether each value of each property is ignored by browsers during
- * the current stylesheet. Every pass that deduplicates a rule's declarations
- * asks again about the same declarations, and the answer only depends on the
- * property and its value.
+ * the current stylesheet. Many rules of a stylesheet declare the same value,
+ * and the answer only depends on the property and its value.
  *
  * @type {Map<string, Map<string, boolean>>}
  */
@@ -150,6 +151,51 @@ function isIgnoredByBrowser (property, value) {
 }
 
 /**
+ * Checks if a declaration value contains the IE6-IE9 double `!important` hack.
+ *
+ * @param  {string}  value  The minified CSS value string.
+ * @return {boolean}        Whether the value contains double `!important`.
+ */
+function hasDoubleImportant (value) {
+  // Match !important appearing twice in the value
+  return /!important.*!important/.test(value);
+}
+
+/**
+ * Checks whether a browser throws a style declaration away while parsing it:
+ * a `quotes` value with an unpaired string, a value holding a color the
+ * browser cannot read, or a value flagged `!important` twice. Such a
+ * declaration never applies, so it must not hide an earlier valid declaration
+ * of the same property, and can be removed before anything else reads it.
+ *
+ * @param  {object}  declaration  The declaration node.
+ * @return {boolean}              Whether the browser discards the declaration.
+ */
+function isDiscardedByBrowser (declaration) {
+  const { property, value } = declaration;
+  if (property === 'quotes' && hasInvalidQuotesCount(value)) {
+    return true;
+  }
+  if (isIgnoredByBrowser(property, value)) {
+    return true;
+  }
+  return hasDoubleImportant(minifyValue(declaration));
+}
+
+/**
+ * Removes the declarations a browser discards while parsing them from a list
+ * of style declarations, keeping the nested rules written among them.
+ *
+ * @param  {Array} entries  The entries of a style declaration list.
+ * @return {Array}          The entries without the discarded declarations.
+ */
+function removeDiscardedDeclarations (entries) {
+  return entries.filter((entry) => {
+    return entry.type !== 'declaration' || !isDiscardedByBrowser(entry);
+  });
+}
+
+/**
  * Removes IE6 star-hack declarations such as `*zoom` from every rule and nested
  * rule. No browser applies them, so they only add bytes to the output.
  *
@@ -172,6 +218,6 @@ function removeStarHackDeclarations (rules) {
 
 export {
   clearIgnoredValueCache,
-  isIgnoredByBrowser,
+  removeDiscardedDeclarations,
   removeStarHackDeclarations
 };

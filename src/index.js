@@ -1,150 +1,26 @@
 /**
- * @file CSS minification entry point.
+ * @file CSS minification entry point, which runs the phases of minification in order.
  */
 
-import {
-  detectCharset,
-  filterRedundantCharsets
-} from './charset.js';
+import { detectCharset } from './charset.js';
 import {
   clearActiveCharset,
-  createMinifyContext,
   setActiveCharset
 } from './context.js';
-import {
-  clearIgnoredValueCache,
-  removeStarHackDeclarations
-} from './declarations/invalid-values.js';
-import { recordStylesheetDeclaredProperties } from './declarations/reset-hazards.js';
-import { parse } from './parser/index.js';
-import { splitTopLevelCommaList } from './parser/source-search.js';
-import { preprocessDeclarationBlocks } from './preprocess.js';
-import { clearCollapsedCustomPropertyCache } from './rules/custom-properties.js';
-import { combineLanguageSelectors } from './rules/lang.js';
-import {
-  clearNormalizedMediaCache,
-  normalizeRuleSelectors
-} from './rules/normalize.js';
+import { clearIgnoredValueCache } from './declarations/invalid-values.js';
+import { analyzeStylesheet } from './phases/analyze.js';
+import { cleanStylesheet } from './phases/clean.js';
+import { deduplicateStylesheet } from './phases/deduplicate.js';
+import { normalizeStylesheet } from './phases/normalize.js';
+import { readStylesheet } from './phases/read.js';
+import { serializeStylesheet } from './phases/serialize.js';
+import { clearNormalizedMediaCache } from './rules/normalize.js';
 import {
   clearOptimizationCaches,
   optimizeAndStringifyRuleList
 } from './rules/optimize/index.js';
-import {
-  analyzePositionTryRules,
-  cleanPositionTryRules,
-  collectRuleMetadata,
-  filterUnusedPositionTry
-} from './rules/position-try.js';
-import { combineLegacyAnySelectors } from './rules/selectors.js';
-import {
-  clearMinifiedSelectorListCache,
-  removeRedundantLayerStatementSemicolon
-} from './rules/stringify.js';
-import { removeInvalidSelectorRules } from './rules/validate.js';
-import {
-  clearMinifiedValueCache,
-  minifyValue
-} from './value/minify.js';
-
-/**
- * Deduplicates a minified CSS selector list string by splitting at top-level
- * commas, removing duplicate selectors, combining the selectors that differ
- * only in language-code, and rejoining with commas.
- *
- * @param  {string} selectorList  The comma-separated selector list string.
- * @return {string}               The deduplicated selector list string.
- */
-function deduplicateSelectorList (selectorList) {
-  const selectors = splitTopLevelCommaList(selectorList);
-  const seen = new Set();
-  const unique = selectors.filter((selector) => {
-    if (seen.has(selector)) {
-      return false;
-    }
-    seen.add(selector);
-    return true;
-  });
-  return combineLanguageSelectors(combineLegacyAnySelectors(unique)).join(',');
-}
-
-/**
- * Extracts the declaration body (from the opening brace to the end) of a
- * stringified CSS rule. Returns null for at-rules or strings without braces,
- * since those should not participate in selector merging.
- *
- * @param  {string}      ruleString  A stringified CSS rule.
- * @return {string|null}             The body substring starting at `{`, or null if not a simple rule.
- */
-function extractRuleBody (ruleString) {
-  // At-rules start with @ and should not be merged by selector
-  if (ruleString.startsWith('@')) {
-    return null;
-  }
-  const braceIndex = ruleString.indexOf('{');
-  if (braceIndex === -1) {
-    return null;
-  }
-  return ruleString.slice(braceIndex);
-}
-
-/**
- * Normalizes a stringified CSS rule body for order-independent comparison
- * by sorting top-level declarations alphabetically. Bodies that contain
- * nested rules (additional `{` characters beyond the opening brace) are
- * returned as-is since their internal structure makes simple sorting unsafe.
- *
- * @param  {string} body  The rule body string starting with `{`.
- * @return {string}       The body with declarations sorted, or the original body if it contains nested rules.
- */
-function normalizeBodyForComparison (body) {
-  // Nested rules contain additional opening braces; skip normalization
-  if (body.indexOf('{', 1) !== -1) {
-    return body;
-  }
-  const inner = body.slice(1, -1);
-  if (!inner) {
-    return body;
-  }
-  const declarations = inner.split(';').filter(Boolean).sort();
-  return '{' + declarations.join(';') + '}';
-}
-
-/**
- * Merges consecutive stringified rules that share an identical declaration
- * body into a single rule with comma-separated selectors. This catches
- * rules whose values only become identical after minification (e.g.
- * `#F00` and `rgb(255,0,0)` both minify to `red`).
- *
- * @param  {Array} ruleStrings  The array of stringified CSS rule strings.
- * @return {Array}              A new array with adjacent identical-body rules merged.
- */
-function mergeAdjacentRulesWithIdenticalBodies (ruleStrings) {
-  const result = [];
-  for (const ruleString of ruleStrings) {
-    if (!ruleString) {
-      continue;
-    }
-    const lastResult = result[result.length - 1];
-    if (lastResult) {
-      const lastBody = extractRuleBody(lastResult);
-      const currentBody = extractRuleBody(ruleString);
-      const bodiesAreEquivalent = (
-        lastBody &&
-        currentBody &&
-        normalizeBodyForComparison(lastBody) === normalizeBodyForComparison(currentBody)
-      );
-      if (bodiesAreEquivalent) {
-        const lastSelector = lastResult.slice(0, lastResult.length - lastBody.length);
-        const currentSelector = ruleString.slice(0, ruleString.length - currentBody.length);
-        const combinedSelector = deduplicateSelectorList(lastSelector + ',' + currentSelector);
-        result[result.length - 1] = combinedSelector + lastBody;
-        continue;
-      }
-    }
-    result.push(ruleString);
-  }
-  return result;
-}
+import { clearMinifiedSelectorListCache } from './rules/stringify.js';
+import { clearMinifiedValueCache } from './value/minify.js';
 
 /**
  * Discards every memoized value, selector, and `@media` query, so no cache
@@ -153,7 +29,6 @@ function mergeAdjacentRulesWithIdenticalBodies (ruleStrings) {
 function clearMinificationCaches () {
   clearMinifiedValueCache();
   clearIgnoredValueCache();
-  clearCollapsedCustomPropertyCache();
   clearMinifiedSelectorListCache();
   clearOptimizationCaches();
   clearNormalizedMediaCache();
@@ -181,6 +56,32 @@ function endMinificationPass () {
 }
 
 /**
+ * Minifies a stylesheet by running each phase of minification in turn. Every
+ * phase leaves the stylesheet smaller or more uniform for the next one: what a
+ * browser throws away is removed before anything reads it, the stylesheet is
+ * analyzed before any rule is rewritten, every value is written one canonical
+ * way before values are compared, and the redundant declarations and rules are
+ * removed before the optimization passes try to merge what remains.
+ *
+ * @param  {string} source  The raw CSS string to minify.
+ * @return {string}         The minified CSS string, or the original source if it cannot be parsed.
+ */
+function minifyStylesheet (source) {
+  let rules;
+  try {
+    rules = readStylesheet(source);
+  } catch {
+    return source;
+  }
+  rules = cleanStylesheet(rules);
+  const context = analyzeStylesheet(rules);
+  rules = normalizeStylesheet(rules, context);
+  rules = deduplicateStylesheet(rules);
+  const ruleStrings = optimizeAndStringifyRuleList(rules, context);
+  return serializeStylesheet(ruleStrings);
+}
+
+/**
  * Parses, optimizes, and minifies a CSS string by applying rule merging, declaration deduplication, value compression, and dead-code elimination.
  *
  * @param  {string} input  The raw CSS string to minify.
@@ -193,61 +94,10 @@ export const minifyCSS = function (input) {
   } else {
     source = String(input ?? '');
   }
-  let ast;
-
-  const detectedCharset = detectCharset(source);
-  beginMinificationPass(detectedCharset);
-
+  beginMinificationPass(detectCharset(source));
   try {
-    ast = parse(
-      preprocessDeclarationBlocks(source),
-      { silent: true }
-    );
-  } catch {
+    return minifyStylesheet(source);
+  } finally {
     endMinificationPass();
-    return source;
   }
-
-  const context = createMinifyContext();
-
-  if (ast?.stylesheet?.rules) {
-    ast.stylesheet.rules = removeInvalidSelectorRules(ast.stylesheet.rules);
-    ast.stylesheet.rules = removeStarHackDeclarations(ast.stylesheet.rules);
-    // Every later pass reads selectors, so they are written the one canonical
-    // way before any of them runs.
-    normalizeRuleSelectors(ast.stylesheet.rules);
-
-    // Which properties a shorthand may not silently reset is a question about
-    // the whole stylesheet, so it is answered before any rule is rewritten.
-    recordStylesheetDeclaredProperties(ast.stylesheet.rules, context);
-
-    const {
-      positionTryRules,
-      positionTryUsage
-    } = collectRuleMetadata(ast.stylesheet.rules, context);
-
-    analyzePositionTryRules(
-      ast.stylesheet.rules,
-      minifyValue,
-      positionTryRules,
-      positionTryUsage
-    );
-    cleanPositionTryRules(ast.stylesheet.rules);
-
-    ast.stylesheet.rules = filterUnusedPositionTry(
-      ast.stylesheet.rules,
-      positionTryRules,
-      positionTryUsage
-    );
-    ast.stylesheet.rules = filterRedundantCharsets(ast.stylesheet.rules);
-
-    const output = optimizeAndStringifyRuleList(ast.stylesheet.rules, context);
-    const mergedOutput = removeRedundantLayerStatementSemicolon(mergeAdjacentRulesWithIdenticalBodies(output));
-
-    endMinificationPass();
-    return mergedOutput.join('');
-  }
-
-  endMinificationPass();
-  return source;
 };

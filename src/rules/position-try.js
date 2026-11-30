@@ -2,29 +2,19 @@
  * @file Handles `@position-try` rule analysis, usage tracking, and dead-rule elimination during CSS minification.
  */
 
-import { registersCustomProperty } from './property.js';
+import { minifyValue } from '../value/minify.js';
 
 /**
- * Scans top-level rules to register `@property` custom properties in the context and collect `@position-try` rule declarations and initial usage counts.
+ * Scans top-level rules to collect `@position-try` rule declarations and initial usage counts.
  *
- * @param  {Array}  rules    The top-level AST rule nodes to scan.
- * @param  {object} context  The minification context to populate with custom property registrations.
- * @return {object}          An object with positionTryRules Map and positionTryUsage Map.
+ * @param  {Array}  rules  The top-level AST rule nodes to scan.
+ * @return {object}        An object with positionTryRules Map and positionTryUsage Map.
  */
-function collectRuleMetadata (rules, context) {
+function collectPositionTryRules (rules) {
   const positionTryRules = new Map();
   const positionTryUsage = new Map();
 
   for (const rule of rules) {
-    if (rule.type === 'property' && rule.name && registersCustomProperty(rule)) {
-      context.registeredCustomProperties.add(rule.name);
-      const syntaxDeclaration = (rule.declarations || []).find((declaration) => {
-        return declaration.property === 'syntax';
-      });
-      if (syntaxDeclaration?.value) {
-        context.registeredCustomPropertySyntax.set(rule.name, syntaxDeclaration.value);
-      }
-    }
     if (rule.type === 'position-try') {
       const declarations = rule.declarations || [];
       if (declarations.length > 0) {
@@ -43,12 +33,11 @@ function collectRuleMetadata (rules, context) {
 /**
  * Walks rules to resolve position-try-fallbacks references, replacing simple single-declaration patterns with built-in keywords like flip-block and tracking usage counts.
  *
- * @param {Array}                    rules             The AST rule nodes to analyze.
- * @param {function(object): string} minifyValue       The value minification function for resolving declaration values.
- * @param {Map}                      positionTryRules  Map of `@position-try` names to their declaration arrays.
- * @param {Map}                      positionTryUsage  Map of `@position-try` names to their reference counts.
+ * @param {Array} rules             The AST rule nodes to analyze.
+ * @param {Map}   positionTryRules  Map of `@position-try` names to their declaration arrays.
+ * @param {Map}   positionTryUsage  Map of `@position-try` names to their reference counts.
  */
-function analyzePositionTryRules (rules, minifyValue, positionTryRules, positionTryUsage) {
+function analyzePositionTryRules (rules, positionTryRules, positionTryUsage) {
   for (const rule of rules) {
     if (rule.type === 'rule') {
       let basePositionArea = null;
@@ -111,7 +100,7 @@ function analyzePositionTryRules (rules, minifyValue, positionTryRules, position
         declaration.value = replacedParts.join(',');
       }
     } else if (rule.rules) {
-      analyzePositionTryRules(rule.rules, minifyValue, positionTryRules, positionTryUsage);
+      analyzePositionTryRules(rule.rules, positionTryRules, positionTryUsage);
     }
   }
 }
@@ -161,9 +150,23 @@ function filterUnusedPositionTry (rules, positionTryRules, positionTryUsage) {
   });
 }
 
-export {
-  analyzePositionTryRules,
-  cleanPositionTryRules,
-  collectRuleMetadata,
-  filterUnusedPositionTry
-};
+/**
+ * Resolves every `@position-try` reference of a stylesheet: a reference that
+ * a built-in keyword such as `flip-block` can stand in for is replaced by it,
+ * a declaration left without any reference is removed, and so is every
+ * `@position-try` rule that is no longer referenced at all.
+ *
+ * @param  {Array} rules  The top-level AST rule nodes.
+ * @return {Array}        The top-level rules without the unused `@position-try` rules.
+ */
+function resolvePositionTryReferences (rules) {
+  const {
+    positionTryRules,
+    positionTryUsage
+  } = collectPositionTryRules(rules);
+  analyzePositionTryRules(rules, positionTryRules, positionTryUsage);
+  cleanPositionTryRules(rules);
+  return filterUnusedPositionTry(rules, positionTryRules, positionTryUsage);
+}
+
+export { resolvePositionTryReferences };

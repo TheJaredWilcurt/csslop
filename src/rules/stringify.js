@@ -15,10 +15,7 @@ import { minifyValueForOutput } from '../value/minify.js';
 import { elideRedundantSeparators } from '../value/tokens.js';
 
 import { minifyAttributeSelectors } from './attribute-selectors.js';
-import {
-  collapseCustomPropertyWhitespace,
-  processCustomPropertyComments
-} from './custom-properties.js';
+import { isKeptAsTokenStream } from './custom-properties.js';
 import {
   combineLanguageSelectors,
   minifyLanguageSelector
@@ -40,7 +37,7 @@ import {
 } from './selectors.js';
 
 /**
- * Renders an array of CSS declaration objects as a minified semicolon-separated string, filtering out comments.
+ * Renders an array of CSS declaration objects as a minified semicolon-separated string.
  *
  * @param  {Array}  declarations  The declaration objects to render.
  * @return {string}               A semicolon-joined "property:value" string.
@@ -48,7 +45,7 @@ import {
 function stringifyDeclarations (declarations) {
   return declarations
     .filter((declaration) => {
-      return declaration.type !== 'comment' && declaration.property;
+      return declaration.property;
     })
     .map((declaration) => {
       return [declaration.property, ':', minifyValueForOutput(declaration)].join('');
@@ -489,14 +486,7 @@ function stringifyRule (rule, context) {
   if (rule.type === 'rule') {
     let declarations = rule.declarations || [];
 
-    // Ignore empty rules (comments-only rules are also effectively empty)
-    const isEffectivelyEmpty = (
-      declarations.length === 0 ||
-      declarations.every((declaration) => {
-        return declaration.type === 'comment' && !declaration.comment?.startsWith('!');
-      })
-    );
-    if (isEffectivelyEmpty) {
+    if (declarations.length === 0) {
       return '';
     }
 
@@ -511,16 +501,7 @@ function stringifyRule (rule, context) {
 
     declarations = processDeclarations(declarations, context);
 
-    // Check if the rule is now effectively empty after processing declarations
-    const isEffectivelyEmptyAfterProcessing = (
-      declarations.length === 0 ||
-      declarations.every((declaration) => {
-        return (
-          declaration.type === 'comment' && !declaration.comment?.startsWith('!')
-        );
-      })
-    );
-    if (isEffectivelyEmptyAfterProcessing) {
+    if (declarations.length === 0) {
       return '';
     }
 
@@ -542,40 +523,9 @@ function stringifyRule (rule, context) {
           return '';
         }
         const property = unescapeIdent(declaration.property);
-        let value;
-        if (property.startsWith('--')) {
-          const syntax = context.registeredCustomPropertySyntax.get(property);
-          if (syntax === '"<color>"') {
-            value = minifyValueForOutput(declaration);
-          } else {
-            const rawValue = declaration.rawValue || declaration.value || '';
-            const commentProcessedValue = processCustomPropertyComments(rawValue);
-            const trimmedRawValue = commentProcessedValue.trim();
-            if (trimmedRawValue === '') {
-              const hasExplicitValueContent = commentProcessedValue.length > 0;
-              // When the parser absorbs a whitespace-only value into
-              // rawBetween, trailing whitespace after the colon signals an
-              // intentionally empty custom property (e.g. `--foo: ;` sets
-              // the value to a space token, which differs from an absent
-              // value). Only apply this check when the original rawValue
-              // was already empty — not when it became empty after
-              // stripping a comment.
-              const originalValueWasEmpty = rawValue.trim() === '';
-              const colonBetween = declaration.rawBetween || '';
-              // Match whitespace after the colon character
-              const hasSpaceAfterColon = /:\s/.test(colonBetween);
-              const isExplicitlyEmptyValue = hasExplicitValueContent || (originalValueWasEmpty && hasSpaceAfterColon);
-              value = isExplicitlyEmptyValue ? ' ' : '';
-            // Preserve leading space for rgb() space-syntax values in custom properties
-            } else if (/^rgb\(\s*\d+\s+\d+\s+\d+\s*\)$/i.test(trimmedRawValue)) {
-              value = ' ' + trimmedRawValue;
-            } else {
-              value = collapseCustomPropertyWhitespace(trimmedRawValue);
-            }
-          }
-        } else {
-          value = minifyValueForOutput(declaration);
-        }
+        // A custom property's value was resolved to the token stream it
+        // holds before any pass read it, so it is written out as it is
+        const value = isKeptAsTokenStream(property, context) ? declaration.value : minifyValueForOutput(declaration);
         return [property, ':', value].join('');
       })
       .join(';');
@@ -658,13 +608,8 @@ function stringifyRule (rule, context) {
   if (rule.type === 'keyframes') {
     let children = (rule.keyframes || [])
       .filter((keyframe) => {
-        return keyframe.type === 'keyframe';
-      })
-      .filter((keyframe) => {
-        // Skip keyframe stops that have no meaningful declarations
-        return (keyframe.declarations || []).some((declaration) => {
-          return declaration.type !== 'comment';
-        });
+        // Skip keyframe stops that have no declarations
+        return keyframe.declarations?.length;
       })
       .map((keyframe) => {
         let output = [];
@@ -679,15 +624,7 @@ function stringifyRule (rule, context) {
         });
         output.push(stopValues.join(','));
         output.push('{');
-        const renderedKeyframeDeclarations = keyframe.declarations
-          ?.filter((declaration) => {
-            return declaration.type !== 'comment';
-          })
-          ?.map((declaration) => {
-            return [declaration.property, ':', minifyValueForOutput(declaration)].join('');
-          })
-          .join(';') || '';
-        output.push(renderedKeyframeDeclarations);
+        output.push(stringifyDeclarations(keyframe.declarations));
         output.push('}');
         return output.join('');
       }).join('');
