@@ -11,8 +11,18 @@ import { tokenizeCssValue } from '../parser/tokenizer.js';
  * @type {Set<string>}
  */
 const GENERIC_FAMILY_NAMES = new Set([
-  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
-  'math', 'emoji', 'fangsong', 'ui-serif', 'ui-sans-serif', 'ui-monospace',
+  'serif', 
+  'sans-serif', 
+  'monospace', 
+  'cursive', 
+  'fantasy', 
+  'system-ui',
+  'math', 
+  'emoji', 
+  'fangsong', 
+  'ui-serif', 
+  'ui-sans-serif', 
+  'ui-monospace',
   'ui-rounded'
 ]);
 
