@@ -71,16 +71,8 @@ function deduplicateSelectors (selectors) {
 }
 
 /**
- * The rule body entries that style nothing themselves, and so have no say in
- * whether one rule's body is carried by another's.
- *
- * @type {Set<string>}
- */
-const UNSTYLED_BODY_ENTRY_TYPES = new Set(['comment']);
-
-/**
  * Splits a rule body into the declarations it sets directly and the blocks
- * nested inside it, leaving out the entries that style nothing.
+ * nested inside it.
  *
  * @param  {Array}  declarations  The rule body entries.
  * @return {object}               The body's `plainDeclarations` and `nestedBlocks`.
@@ -89,9 +81,6 @@ function partitionRuleBody (declarations) {
   const plainDeclarations = [];
   const nestedBlocks = [];
   for (const entry of declarations || []) {
-    if (UNSTYLED_BODY_ENTRY_TYPES.has(entry.type)) {
-      continue;
-    }
     if (entry.property) {
       plainDeclarations.push(entry);
     } else {

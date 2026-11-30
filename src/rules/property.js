@@ -171,7 +171,31 @@ function registersCustomProperty (rule) {
   return resolvePropertyDescriptors(rule).length > 0;
 }
 
+/**
+ * Records, in the minification context, every custom property the top-level
+ * `@property` rules of a stylesheet register, along with the syntax each
+ * registration declares, since a registered custom property is no longer an
+ * arbitrary token stream.
+ *
+ * @param {Array}  rules    The top-level AST rule nodes of the stylesheet.
+ * @param {object} context  The minification context to populate.
+ */
+function registerCustomProperties (rules, context) {
+  for (const rule of rules) {
+    if (rule.type !== 'property' || !rule.name || !registersCustomProperty(rule)) {
+      continue;
+    }
+    context.registeredCustomProperties.add(rule.name);
+    const syntaxDeclaration = (rule.declarations || []).find((declaration) => {
+      return declaration.property === 'syntax';
+    });
+    if (syntaxDeclaration?.value) {
+      context.registeredCustomPropertySyntax.set(rule.name, syntaxDeclaration.value);
+    }
+  }
+}
+
 export {
-  registersCustomProperty,
+  registerCustomProperties,
   resolvePropertyDescriptors
 };

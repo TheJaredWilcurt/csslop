@@ -3,8 +3,11 @@
  */
 
 import { tokenizeCssValue } from '../parser/tokenizer.js';
+import { isCustomProperty } from '../utilities.js';
 import { shortenNumericText } from '../value/numbers.js';
 import { formatCompactNumber } from '../value/shared.js';
+
+import { unescapeIdent } from './normalize.js';
 
 /**
  * Removes spaces after commas only inside parenthesized groups (function
@@ -260,7 +263,7 @@ function processCustomPropertyComments (value) {
  * @param  {string} value  The raw custom property value string.
  * @return {string}        The minified custom property value.
  */
-function computeCollapsedCustomPropertyValue (value) {
+function collapseCustomPropertyWhitespace (value) {
   // Collapse all whitespace sequences (newlines, tabs, multiple spaces) to a single space
   let collapsed = value.replace(/\s+/g, ' ');
   // Remove spaces after commas only inside function calls (e.g. var(--bar, 1.5) → var(--bar,1.5))
@@ -273,42 +276,95 @@ function computeCollapsedCustomPropertyValue (value) {
 }
 
 /**
- * Memoizes collapsed custom property values for the current stylesheet. Rules
- * are stringified to measure every form the optimizer compares, so the same
- * values are collapsed many times over.
+ * Reports whether a property's value is kept as the token stream it was
+ * written as, rather than minified like the value of a regular property. That
+ * holds for every custom property, unless an `@property` registration types it
+ * as a `<color>`, which a color can be written as the shortest form of.
  *
- * @type {Map<string, string>}
+ * @param  {string}  property  The CSS property name, with its escapes resolved.
+ * @param  {object}  context   The minification context with the registered custom property syntaxes.
+ * @return {boolean}           Whether the value is kept as a token stream.
  */
-const collapsedCustomPropertyValues = new Map();
-
-/**
- * Discards every memoized custom property value. The minifier calls this
- * around each stylesheet, so the cache does not outlive the pass that filled
- * it.
- */
-function clearCollapsedCustomPropertyCache () {
-  collapsedCustomPropertyValues.clear();
+function isKeptAsTokenStream (property, context) {
+  return isCustomProperty(property) && context.registeredCustomPropertySyntax.get(property) !== '"<color>"';
 }
 
 /**
- * Collapses whitespace in a custom property value while preserving token
- * boundaries, reusing the result when the same value was already collapsed
- * during this stylesheet.
+ * Reports whether a custom property whose value holds nothing but whitespace
+ * was written that way on purpose. A value made only of a comment still holds
+ * the whitespace the comment was replaced by. A value that was empty to begin
+ * with is absorbed by the parser into the text after the colon, where a space
+ * means the custom property is set to a space token (`--foo: ;`), which
+ * differs from setting it to nothing at all (`--foo:;`).
  *
- * @param  {string} value  The raw custom property value string.
- * @return {string}        The minified custom property value.
+ * @param  {object}  declaration            The custom property declaration node.
+ * @param  {string}  rawValue               The value as written.
+ * @param  {string}  commentProcessedValue  The value with its comments processed.
+ * @return {boolean}                        Whether the value is an intentional space.
  */
-function collapseCustomPropertyWhitespace (value) {
-  let collapsed = collapsedCustomPropertyValues.get(value);
-  if (collapsed === undefined) {
-    collapsed = computeCollapsedCustomPropertyValue(value);
-    collapsedCustomPropertyValues.set(value, collapsed);
+function isExplicitlyEmptyValue (declaration, rawValue, commentProcessedValue) {
+  if (commentProcessedValue.length > 0) {
+    return true;
   }
-  return collapsed;
+  const originalValueWasEmpty = rawValue.trim() === '';
+  // Match whitespace after the colon character
+  const hasSpaceAfterColon = /:\s/.test(declaration.rawBetween || '');
+  return originalValueWasEmpty && hasSpaceAfterColon;
+}
+
+/**
+ * Resolves the value of a custom property declaration from the text it was
+ * written as: its comments are processed, its whitespace collapsed without
+ * merging any two tokens, and a value of nothing but whitespace is kept as a
+ * single space only when that space was intended.
+ *
+ * @param  {object} declaration  The custom property declaration node, with the raw text it was read from.
+ * @return {string}              The custom property's value, ready for output.
+ */
+function resolveCustomPropertyValue (declaration) {
+  const rawValue = declaration.rawValue || declaration.value || '';
+  const commentProcessedValue = processCustomPropertyComments(rawValue);
+  const trimmedValue = commentProcessedValue.trim();
+  if (trimmedValue === '') {
+    return isExplicitlyEmptyValue(declaration, rawValue, commentProcessedValue) ? ' ' : '';
+  }
+  // Match an rgb() written with the space-separated syntax and nothing else
+  if (/^rgb\(\s*\d+\s+\d+\s+\d+\s*\)$/i.test(trimmedValue)) {
+    // Preserve the leading space for rgb() space-syntax values in custom properties
+    return ' ' + trimmedValue;
+  }
+  return collapseCustomPropertyWhitespace(trimmedValue);
+}
+
+/**
+ * Resolves the value of every custom property in a list of style
+ * declarations once, so every later pass compares, merges, and writes out the
+ * value the custom property actually holds. The raw text each declaration was
+ * read from is no longer needed after that, so it is dropped from every
+ * declaration of the list.
+ *
+ * @param  {Array}  entries  The entries of a style declaration list.
+ * @param  {object} context  The minification context with the registered custom property syntaxes.
+ * @return {Array}           The entries, with each declaration holding its resolved value.
+ */
+function resolveCustomPropertyValues (entries, context) {
+  return entries.map((entry) => {
+    if (entry.type !== 'declaration') {
+      return entry;
+    }
+    let value = entry.value;
+    if (isKeptAsTokenStream(unescapeIdent(entry.property), context)) {
+      value = resolveCustomPropertyValue(entry);
+    }
+    return {
+      type: entry.type,
+      property: entry.property,
+      value
+    };
+  });
 }
 
 export {
-  clearCollapsedCustomPropertyCache,
-  collapseCustomPropertyWhitespace,
-  processCustomPropertyComments
+  isKeptAsTokenStream,
+  resolveCustomPropertyValues
 };

@@ -155,7 +155,7 @@ function createWriteIndex (entries, getWrittenProperties) {
  */
 function isPlainStyleRule (rule) {
   return rule.type === 'rule' && Boolean(rule.selectors?.length) && (rule.declarations || []).every((entry) => {
-    return entry.type === 'comment' || (entry.type === 'declaration' && !isImportantDeclaration(entry));
+    return entry.type === 'declaration' && !isImportantDeclaration(entry);
   });
 }
 

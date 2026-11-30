@@ -59,8 +59,8 @@ function isPropertyDeclaration (entry) {
  * @return {boolean}              True when the declaration is important.
  */
 function isImportantDeclaration (declaration) {
-  // A trailing !important suffix on the raw declaration value
-  return /!\s*important\s*$/i.test(declaration.rawValue || declaration.value || '');
+  // A trailing !important suffix on the declaration value
+  return /!\s*important\s*$/i.test(declaration.value || '');
 }
 
 /**

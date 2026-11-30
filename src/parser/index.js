@@ -80,22 +80,32 @@ const KEYFRAME_STOP_PATTERN = /((?:\d+\.\d+|\.\d+|\d+)%?|[a-z]+)\s*/y;
 
 /**
  * How the parser reads the body of a block, which differs by what the block
- * is allowed to hold.
+ * is allowed to hold. A list of rules, such as the body of a `@media` block,
+ * is the only place an important comment is ever written out again, so it is
+ * the only kind of block that keeps them.
  *
  * @type {object}
  */
 const BLOCK_CONTENTS = {
   declarationsOnly: {
     atRules: false,
-    nestedRules: false
+    nestedRules: false,
+    keepsImportantComments: false
   },
   pageBody: {
     atRules: true,
-    nestedRules: false
+    nestedRules: false,
+    keepsImportantComments: false
   },
-  rulesAndDeclarations: {
+  ruleList: {
     atRules: true,
-    nestedRules: true
+    nestedRules: true,
+    keepsImportantComments: true
+  },
+  styleRuleBody: {
+    atRules: true,
+    nestedRules: true,
+    keepsImportantComments: false
   }
 };
 
@@ -184,16 +194,33 @@ function parseComment (state) {
 }
 
 /**
- * Parses the run of comments at the current position onto the end of a list
- * of nodes.
+ * Reports whether a comment is an important comment, such as a license, which
+ * starts with an exclamation mark (`/*!`) and is the only kind of comment the
+ * minified output keeps.
  *
- * @param {object} state  The state of the parse.
- * @param {Array}  nodes  The list of nodes to append the comments to.
+ * @param  {object}  comment  The comment node.
+ * @return {boolean}          Whether the comment is an important comment.
  */
-function parseComments (state, nodes) {
+function isImportantComment (comment) {
+  return comment.comment.startsWith('!');
+}
+
+/**
+ * Steps over the run of comments at the current position. A comment never
+ * changes how a stylesheet applies, so every comment is dropped as soon as it
+ * is read, other than an important comment written in a list of rules, which
+ * is appended to the end of that list's nodes.
+ *
+ * @param {object}  state                   The state of the parse.
+ * @param {Array}   nodes                   The list of nodes to append the kept comments to.
+ * @param {boolean} keepsImportantComments  Whether important comments are kept.
+ */
+function parseComments (state, nodes, keepsImportantComments) {
   let comment = parseComment(state);
   while (comment) {
-    nodes.push(comment);
+    if (keepsImportantComments && isImportantComment(comment)) {
+      nodes.push(comment);
+    }
     comment = parseComment(state);
   }
 }
@@ -344,7 +371,7 @@ function parseBlockItems (state, contents) {
     // A semicolon that follows nothing states an empty declaration, which
     // declares as much as it says: nothing
     skipSemicolonsAndWhitespace(scanner);
-    parseComments(state, items);
+    parseComments(state, items, contents.keepsImportantComments);
     if (!hasMoreInput(scanner) || characterCodeAt(scanner) === CHARACTER_CODE.closeBrace) {
       return items;
     }
@@ -400,7 +427,7 @@ function parseRule (state) {
   return finishNode(state, {
     type: 'rule',
     selectors,
-    declarations: parseBlock(state, BLOCK_CONTENTS.rulesAndDeclarations) || []
+    declarations: parseBlock(state, BLOCK_CONTENTS.styleRuleBody) || []
   });
 }
 
@@ -448,11 +475,11 @@ function parseKeyframesBlock (state) {
     return null;
   }
   const frames = [];
-  parseComments(state, frames);
+  parseComments(state, frames, false);
   let frame = parseKeyframe(state);
   while (frame) {
     frames.push(frame);
-    parseComments(state, frames);
+    parseComments(state, frames, false);
     frame = parseKeyframe(state);
   }
   if (!consumeCloseBrace(scanner)) {
@@ -562,7 +589,7 @@ function parseAtRuleBody (state, definition, node) {
     node.declarations = parseBlock(state, BLOCK_CONTENTS.pageBody);
     return Boolean(node.declarations);
   }
-  node.rules = parseBlock(state, BLOCK_CONTENTS.rulesAndDeclarations);
+  node.rules = parseBlock(state, BLOCK_CONTENTS.ruleList);
   return Boolean(node.rules);
 }
 
@@ -639,7 +666,7 @@ function parseGenericAtRule (state, name, startOffset) {
     skipSemicolonsAndWhitespace(scanner);
     return finishNode(state, node);
   }
-  node.rules = parseBlock(state, BLOCK_CONTENTS.rulesAndDeclarations) || [];
+  node.rules = parseBlock(state, BLOCK_CONTENTS.ruleList) || [];
   return finishNode(state, node);
 }
 
@@ -674,7 +701,7 @@ function parseAtRule (state) {
 
 /**
  * Parses the rules of a stylesheet, which are the at-rules, rules, and
- * comments written at its top level.
+ * important comments written at its top level.
  *
  * @param  {object} state  The state of the parse.
  * @return {Array}         The top-level nodes of the stylesheet, in source order.
@@ -683,7 +710,7 @@ function parseRuleList (state) {
   const { scanner } = state;
   const rules = [];
   skipWhitespace(scanner);
-  parseComments(state, rules);
+  parseComments(state, rules, true);
   while (hasMoreInput(scanner)) {
     if (characterCodeAt(scanner) === CHARACTER_CODE.closeBrace) {
       recordError(state, 'extra \'}\'');
@@ -700,7 +727,7 @@ function parseRuleList (state) {
       }
     }
     skipWhitespace(scanner);
-    parseComments(state, rules);
+    parseComments(state, rules, true);
   }
   return rules;
 }

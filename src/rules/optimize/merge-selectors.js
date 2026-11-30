@@ -139,7 +139,7 @@ function findDecidingDeclarations (declarations) {
 function decidesAnythingAfterMerge (rule, decidingDeclarations) {
   return (rule.declarations || []).some((entry) => {
     if (!isPropertyDeclaration(entry)) {
-      return entry.type !== 'comment';
+      return true;
     }
     return [...expandToOverridableProperties(entry.property)].some((leafProperty) => {
       return decidingDeclarations.get(leafProperty) === entry;

@@ -15,9 +15,7 @@ import {
  * @return {string|null}       The sorted "property:value" signature, or null.
  */
 function nestedRuleBodySignature (rule) {
-  const declarations = (rule.declarations || []).filter((declaration) => {
-    return declaration.type !== 'comment';
-  });
+  const declarations = rule.declarations || [];
   if (declarations.length === 0) {
     return null;
   }

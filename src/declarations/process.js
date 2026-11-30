@@ -3,7 +3,6 @@
  */
 
 import { minifyValue } from '../value/minify.js';
-import { hasInvalidQuotesCount } from '../value/quotes.js';
 
 import { absorbBackgroundLonghandsIntoShorthand } from './background.js';
 import {
@@ -17,7 +16,6 @@ import {
 } from './config.js';
 import { hoistCssWideKeywordsIntoShorthands } from './css-wide-keywords.js';
 import { foldLonghandOverridesIntoShorthands } from './fold.js';
-import { isIgnoredByBrowser } from './invalid-values.js';
 import {
   collectDeclaredProperties,
   indexFirstDeclarationByProperty
@@ -186,17 +184,6 @@ function usesVendorPrefixedDisplayValue (value) {
   return VENDOR_PREFIXED_DISPLAY_VALUES.some((displayValue) => {
     return value === displayValue;
   });
-}
-
-/**
- * Checks if a declaration value contains the IE6-IE9 double !important hack.
- *
- * @param  {string}  value  The minified CSS value string.
- * @return {boolean}        Whether the value contains double !important.
- */
-function hasDoubleImportant (value) {
-  // Match !important appearing twice in the value
-  return /!important.*!important/.test(value);
 }
 
 /**
@@ -415,20 +402,7 @@ function deduplicateDeclarations (declarations) {
       continue;
     }
 
-    if (propertyName === 'quotes' && hasInvalidQuotesCount(declaration.value)) {
-      continue;
-    }
-
-    if (isIgnoredByBrowser(propertyName, declaration.value)) {
-      continue;
-    }
-
     const minifiedValue = minifyValue(declaration);
-
-    // IE6-IE9 double !important properties are invalid and should be removed
-    if (hasDoubleImportant(minifiedValue)) {
-      continue;
-    }
 
     // A vendor-prefixed property that repeats the value of its unprefixed
     // form is dead code for browsers that read the unprefixed one
