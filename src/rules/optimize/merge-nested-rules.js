@@ -2,6 +2,8 @@
  * @file Combines consecutive nested rules that share a declaration body and a specificity into one rule with a comma-separated selector list.
  */
 
+import { canShareSelectorList } from '../selectors.js';
+
 import {
   compareSpecificity,
   maxSelectorSpecificity
@@ -44,7 +46,7 @@ function nestedRuleBodySignature (rule) {
  * @return {boolean}         Whether the two nested rules may be merged.
  */
 function nestedRulesMergeable (first, second) {
-  if (!first.selectors?.length || !second.selectors?.length) {
+  if (!first.selectors?.length || !second.selectors?.length || !canShareSelectorList(first.selectors, second.selectors)) {
     return false;
   }
   const firstSignature = nestedRuleBodySignature(first);

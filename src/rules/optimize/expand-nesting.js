@@ -3,7 +3,13 @@
  */
 
 import { tokenizeCssValue } from '../../parser/tokenizer.js';
-import { containsPseudoElement } from '../selectors.js';
+import {
+  containsNestingSelector,
+  containsPseudoElement,
+  hasTopLevelCombinator,
+  replaceNestingSelectors,
+  unwrapSingleArgumentIsFunctions
+} from '../selectors.js';
 
 import { selectorsShareSpecificity } from './specificity.js';
 
@@ -95,38 +101,80 @@ function shortenRepeatedNestingSelector (parentSelector, childSelector) {
 }
 
 /**
- * Reports whether a nested child selector still means the same thing once it
- * is written out in full under its parent.
+ * Writes every nesting selector of a child selector out as its parent, such
+ * as `.t &` under `.a` becoming `.t .a`. A `&` matches what its parent
+ * matches, like `:is()` of the parent, so only a parent that is a single
+ * compound selector can be written in its place: `.t &` under `.a .b` can
+ * match a `.b` whose `.t` ancestor sits inside the `.a`, which `.t .a .b`
+ * cannot. The parent is substituted as `:is()` of itself and then unwrapped,
+ * so a parent that would fuse into its neighbors, such as the `ul` of `.x&`,
+ * refuses to flatten instead of becoming `.xul`.
  *
- * @param  {string}  childSelector  The selector of a rule nested inside another.
- * @return {boolean}                True when the child can be written as a flat selector.
+ * @param  {string}      parent  The trimmed selector of the rule the child is nested in.
+ * @param  {string}      child   The trimmed selector of the nested child rule.
+ * @return {string|null}         The flat selector, or null when it cannot be written without `:is()`.
  */
-function canFlattenChildSelector (childSelector) {
-  const child = childSelector.trim();
-  if (!child) {
-    return false;
+function substituteNestingSelectors (parent, child) {
+  if (hasTopLevelCombinator(parent) || containsPseudoElement(parent)) {
+    return null;
   }
-  // A `&` anywhere but the very start puts the parent where flattening cannot:
-  // `.b &` means the parent follows the child rather than leading it
-  return !child.slice(1).includes('&');
+  const wrappedParent = ':is(' + parent + ')';
+  const flattened = unwrapSingleArgumentIsFunctions(replaceNestingSelectors(child, wrappedParent), true);
+  return flattened.includes(wrappedParent) ? null : flattened;
 }
 
 /**
  * Writes a nested child selector out in full, as the selector it stands for
  * when read through its parent.
  *
- * @param  {string} parentSelector  The selector of the rule the child is nested in.
- * @param  {string} childSelector   The selector of the nested child rule.
- * @return {string}                 The flat selector the nested pair stands for.
+ * @param  {string}      parentSelector  The selector of the rule the child is nested in.
+ * @param  {string}      childSelector   The selector of the nested child rule.
+ * @return {string|null}                 The flat selector the nested pair stands for, or null when the child cannot be written as a flat selector.
  */
 function combineNestedSelector (parentSelector, childSelector) {
   const parent = parentSelector.trim();
   const child = childSelector.trim();
+  if (!child) {
+    return null;
+  }
+  const leadingNestingSelector = child.startsWith('&') ? '&' : '';
+  if (containsNestingSelector(child.slice(leadingNestingSelector.length))) {
+    return substituteNestingSelectors(parent, child);
+  }
   // A leading `&` names the parent itself, so it is what the parent replaces
-  if (child.startsWith('&')) {
+  if (leadingNestingSelector) {
     return parent + child.slice(1);
   }
   return parent + ' ' + child;
+}
+
+/**
+ * Counts the characters the selector lists of a list of rules take up,
+ * including the two braces of each rule.
+ *
+ * @param  {Array}  rules  The rules to measure.
+ * @return {number}        The number of characters of selector text and braces.
+ */
+function measureSelectorListCharacters (rules) {
+  return rules.reduce((total, rule) => {
+    return total + rule.selectors.join(',').length + 2;
+  }, 0);
+}
+
+/**
+ * Reports whether writing a rule's nested children out as flat rules takes
+ * fewer characters than keeping them nested under the rule. A nested child
+ * written as a selector list repeats the parent in front of each of its
+ * selectors once expanded, so it is only shorter when the parent it replaces
+ * is short.
+ *
+ * @param  {object}  rule           The rule whose body only holds nested rules.
+ * @param  {Array}   expandedRules  The flat rules the nested children expand into.
+ * @return {boolean}                True when the expanded rules are shorter.
+ */
+function isExpansionShorter (rule, expandedRules) {
+  const nestedLength = measureSelectorListCharacters([rule]) + measureSelectorListCharacters(rule.declarations);
+  return measureSelectorListCharacters(expandedRules) < nestedLength;
 }
 
 /**
@@ -180,30 +228,36 @@ function expandPureNestedRules (inputRules) {
         canExpand = false;
         break;
       }
-      // A child written as a comma-separated selector list, such as `.b,.c`,
-      // repeats the parent in front of every item when expanded (`.a .b,.a .c`),
-      // while the nested form states the parent once. Expanding is always
-      // longer, and leaving the rule nested keeps one pass from expanding what
-      // the next pass would then keep, so the output stays idempotent.
-      if (nestedRule.selectors.length > 1) {
-        canExpand = false;
-        break;
-      }
-      if (!nestedRule.selectors.every(canFlattenChildSelector)) {
-        canExpand = false;
-        break;
-      }
       const combinedSelectors = [];
       for (const parentSelector of rule.selectors) {
         for (const childSelector of nestedRule.selectors) {
           const combinedSelector = combineNestedSelector(parentSelector, childSelector);
+          if (combinedSelector === null) {
+            canExpand = false;
+            break;
+          }
           combinedSelectors.push(combinedSelector);
           if (flatSelectors.has(combinedSelector)) {
             anyMatch = true;
           }
         }
       }
+      if (!canExpand) {
+        break;
+      }
       expandedRules.push({ ...nestedRule, selectors: combinedSelectors });
+    }
+
+    // A child written as a comma-separated selector list, such as `.b,.c`,
+    // repeats the parent in front of every item when expanded (`.a .b,.a .c`),
+    // while the nested form states the parent once. Expanding it is only kept
+    // when it is shorter, so one pass never expands what the next pass would
+    // then keep, and the output stays idempotent.
+    const holdsSelectorLists = entries.some((nestedRule) => {
+      return nestedRule.selectors.length > 1;
+    });
+    if (canExpand && holdsSelectorLists && !isExpansionShorter(rule, expandedRules)) {
+      canExpand = false;
     }
 
     const allChildSelectorStrings = expandedRules.map((expandedRule) => {

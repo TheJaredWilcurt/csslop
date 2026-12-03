@@ -4,6 +4,7 @@
 
 import {
   containsPseudoElement,
+  countNestingSelectors,
   isUniversallyRecognizableSelector
 } from '../selectors.js';
 
@@ -175,6 +176,20 @@ function splitSelectorHead (selector) {
 }
 
 /**
+ * Reports whether splitting a selector would move one of its nesting
+ * selectors into the nested part. Once nested under the head, that `&` would
+ * refer to the head rather than to the rule's own parent, so `.x &` cannot
+ * become `.x{&{...}}`.
+ *
+ * @param  {string}  selector  The selector before it is split.
+ * @param  {object}  split     The `head` the selector was split into.
+ * @return {boolean}           True when the nested part holds one of the selector's nesting selectors.
+ */
+function movesNestingSelector (selector, split) {
+  return countNestingSelectors(split.head) !== countNestingSelectors(selector);
+}
+
+/**
  * Rewrites a multi-selector rule into a wrapper rule that nests the part of
  * every selector that they share, when splitting each selector the same way
  * leaves heads that can be grouped. The heads join a comma list, which
@@ -187,9 +202,10 @@ function splitSelectorHead (selector) {
  */
 function factorRuleBySplit (rule, splitSelector) {
   const splits = rule.selectors.map(splitSelector);
-  if (splits.some((split) => {
-    return split === null;
-  })) {
+  const canSplitEverySelector = splits.every((split, index) => {
+    return split !== null && !movesNestingSelector(rule.selectors[index], split);
+  });
+  if (!canSplitEverySelector) {
     return null;
   }
   const nestedSelector = splits[0].nestedSelector;

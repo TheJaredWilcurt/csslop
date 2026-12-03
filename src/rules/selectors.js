@@ -11,6 +11,7 @@ import {
   splitTopLevel,
   splitTopLevelCommaList
 } from '../parser/source-search.js';
+import { tokenizeCssValue } from '../parser/tokenizer.js';
 
 /**
  * The characters that end one compound selector of a complex selector: the
@@ -807,15 +808,139 @@ function combineLegacyAnySelectors (selectors) {
   }))];
 }
 
+/**
+ * Reports whether a selector token is the nesting selector `&`, rather than
+ * an ampersand written inside a string, such as `[title="&"]`.
+ *
+ * @param  {object}  token  A token of a tokenized selector.
+ * @return {boolean}        True when the token is the nesting selector.
+ */
+function isNestingSelectorToken (token) {
+  return token.type === 'delim' && token.text === '&';
+}
+
+/**
+ * Counts how many times a selector refers to its parent through the nesting
+ * selector `&`.
+ *
+ * @param  {string} selector  The selector string to inspect.
+ * @return {number}           The number of nesting selectors in the selector.
+ */
+function countNestingSelectors (selector) {
+  return tokenizeCssValue(selector).filter(isNestingSelectorToken).length;
+}
+
+/**
+ * Reports whether a selector refers to its parent through the nesting
+ * selector `&` anywhere.
+ *
+ * @param  {string}  selector  The selector string to inspect.
+ * @return {boolean}           True when the selector holds a nesting selector.
+ */
+function containsNestingSelector (selector) {
+  return countNestingSelectors(selector) > 0;
+}
+
+/**
+ * Writes every nesting selector `&` of a selector as the given replacement,
+ * leaving any ampersand written inside a string as it is.
+ *
+ * @param  {string} selector     The selector string holding nesting selectors.
+ * @param  {string} replacement  The text each nesting selector is replaced with.
+ * @return {string}              The selector with its nesting selectors replaced.
+ */
+function replaceNestingSelectors (selector, replacement) {
+  return tokenizeCssValue(selector)
+    .map((token) => {
+      return isNestingSelectorToken(token) ? replacement : token.text;
+    })
+    .join('');
+}
+
+/**
+ * Matches the vendor prefix at the start of a pseudo-class or pseudo-element
+ * name, such as the `-webkit-` of `-webkit-slider-thumb`.
+ *
+ * @type {RegExp}
+ */
+// A hyphen, the vendor's name, then the hyphen that ends the prefix
+const VENDOR_PREFIX_PATTERN = /^-[a-z]+-/i;
+
+/**
+ * Adds the vendor prefix of every pseudo-class and pseudo-element a selector
+ * names to a set, such as the `-moz-` of `::-moz-range-thumb`. A browser only
+ * reads a pseudo with another vendor's prefix as an invalid selector.
+ *
+ * @param {string} selector  The selector string to inspect.
+ * @param {Set}    prefixes  The set the lowercase vendor prefixes are added to.
+ */
+function collectVendorPrefixes (selector, prefixes) {
+  // Every vendor-prefixed pseudo starts with a colon followed by a hyphen
+  if (!selector.includes(':-')) {
+    return;
+  }
+  const tokens = tokenizeCssValue(selector);
+  for (let index = 1; index < tokens.length; index++) {
+    const token = tokens[index];
+    const isPseudoName = tokens[index - 1].text === ':' && (token.type === 'ident' || token.type === 'function');
+    const prefixMatch = isPseudoName ? token.text.match(VENDOR_PREFIX_PATTERN) : null;
+    if (prefixMatch) {
+      prefixes.add(prefixMatch[0].toLowerCase());
+    }
+  }
+}
+
+/**
+ * Describes which vendors' browsers a selector list is written for, as the
+ * sorted vendor prefixes its pseudo-classes and pseudo-elements use. A list
+ * without any vendor prefix is described by an empty string.
+ *
+ * @param  {Array}  selectors  The selectors of the list.
+ * @return {string}            The comma-joined, sorted vendor prefixes.
+ */
+function describeSelectorListVendors (selectors) {
+  const prefixes = new Set();
+  for (const selector of selectors) {
+    collectVendorPrefixes(selector, prefixes);
+  }
+  return [...prefixes].sort().join(',');
+}
+
+/**
+ * Reports whether the selectors of two rules can be combined into a single
+ * selector list. A browser drops a whole rule when it cannot read one of its
+ * selectors, so lists written for different vendors, such as
+ * `::-moz-range-thumb` and `::-webkit-slider-thumb`, must stay apart, and
+ * `:is()` cannot hold them together since it does not accept pseudo-elements.
+ * The vendor variants of a legacy any-function are the exception, since they
+ * combine into a single `:is()` that every browser reads.
+ *
+ * @param  {Array}   firstSelectors   The selectors of the first rule.
+ * @param  {Array}   secondSelectors  The selectors of the second rule.
+ * @return {boolean}                  True when the selectors can share one list.
+ */
+function canShareSelectorList (firstSelectors, secondSelectors) {
+  if (describeSelectorListVendors(firstSelectors) === describeSelectorListVendors(secondSelectors)) {
+    return true;
+  }
+  const combinedSelectors = combineLegacyAnySelectors([...firstSelectors, ...secondSelectors]);
+  return describeSelectorListVendors(combinedSelectors) === '';
+}
+
 export {
+  canShareSelectorList,
   combineLegacyAnySelectors,
+  containsNestingSelector,
   containsPseudoElement,
+  countNestingSelectors,
   expandDecomposableIsSelector,
   findNextFunctionCallOutsideStrings,
   flattenNestingParentIsSelector,
+  hasTopLevelCombinator,
   isUniversallyRecognizableSelector,
   mergeAdjacentWherePseudoClasses,
   PSEUDO_CLASSES_REQUIRING_ARGUMENTS,
   processIsSelector,
+  replaceNestingSelectors,
   unwrapSingleArgumentIsFunctions
 };

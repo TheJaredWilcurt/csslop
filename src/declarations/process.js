@@ -2,6 +2,7 @@
  * @file Deduplicates, merges, and optimizes CSS declarations by collapsing longhand properties into shorthands and removing overridden values.
  */
 
+import { isNestedRule } from '../rules/walk.js';
 import { minifyValue } from '../value/minify.js';
 
 import { absorbBackgroundLonghandsIntoShorthand } from './background.js';
@@ -392,7 +393,7 @@ function deduplicateDeclarations (declarations) {
   const survivors = createSurvivingDeclarations();
 
   for (const declaration of declarations) {
-    if (declaration.type === 'rule' || declaration.type === 'media') {
+    if (isNestedRule(declaration)) {
       keepDeclaration(survivors, declaration);
       continue;
     }

@@ -14,6 +14,34 @@ function isStyleRule (entry) {
 }
 
 /**
+ * The grouping at-rules that may be nested inside a style rule, where their
+ * body applies to the elements the style rule selects, such as the `@supports`
+ * of `a { @supports (display: grid) { color: red } }`.
+ *
+ * @type {Set<string>}
+ */
+const NESTABLE_GROUPING_RULE_TYPES = new Set([
+  'container',
+  'layer',
+  'media',
+  'scope',
+  'starting-style',
+  'supports'
+]);
+
+/**
+ * Reports whether an entry written among the declarations of a style rule is
+ * a nested rule rather than a declaration: either a nested style rule, or a
+ * nested grouping at-rule.
+ *
+ * @param  {object}  entry  The AST entry.
+ * @return {boolean}        Whether the entry is a nested rule.
+ */
+function isNestedRule (entry) {
+  return isStyleRule(entry) || NESTABLE_GROUPING_RULE_TYPES.has(entry.type);
+}
+
+/**
  * Rewrites every list of sibling entries in a stylesheet: the stylesheet
  * itself, the body of each grouping at-rule, and the body of each style rule,
  * which holds its nested rules among its declarations. The innermost lists are
@@ -97,6 +125,7 @@ function forEachStyleRule (rules, visit) {
 
 export {
   forEachStyleRule,
+  isNestedRule,
   isStyleRule,
   rewriteRuleLists,
   rewriteStyleDeclarationLists

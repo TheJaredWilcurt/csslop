@@ -52,12 +52,13 @@ const REQUIRED_CONDITION_PATTERN = /\s+([^{]+)/y;
 /**
  * Matches the names a `@layer` block or statement declares. An at-sign ends
  * the list because a layer name cannot contain one, so an unterminated
- * `@layer` gives way to the at-rule that follows it.
+ * `@layer` gives way to the at-rule that follows it. The names may be left
+ * out entirely, since a block with no name declares an anonymous layer.
  *
  * @type {RegExp}
  */
-// Spaces, then the layer names, which stop at a block, a semicolon, or another at-rule
-const LAYER_NAMES_PATTERN = / *([^{;@]+)/y;
+// Spaces, then the layer names (possibly none), which stop at a block, a semicolon, or another at-rule
+const LAYER_NAMES_PATTERN = / *([^{;@]*)/y;
 
 /**
  * Matches the dashed identifier that names a `@property` or a

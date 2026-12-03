@@ -8,6 +8,7 @@ import {
   PARTIAL_MERGE_SHORTHANDS
 } from '../../declarations/merge.js';
 import { minifyValue } from '../../value/minify.js';
+import { canShareSelectorList } from '../selectors.js';
 
 import {
   collectWrittenLeafProperties,
@@ -285,7 +286,8 @@ function mergeRuleIntoPredecessor (previousRule, rule) {
     previousRule?.type === 'rule' &&
     previousRule.selectors?.length &&
     rule.type === 'rule' &&
-    rule.selectors?.length
+    rule.selectors?.length &&
+    canShareSelectorList(previousRule.selectors, rule.selectors)
   );
   if (!isMergeableRulePair) {
     return null;
@@ -754,6 +756,8 @@ function createFoldIndex () {
     lastWriterIndexByProperty: new Map(),
     // The ascending indexes of the rules that have a shared nesting parent
     nestableIndexes: [],
+    // The rules a fold split off as the remainder of the rule it folded
+    splitRemainders: new WeakSet(),
     writtenPropertiesByEntry: new WeakMap()
   };
 }
@@ -850,12 +854,32 @@ function findFoldStopIndex (foldIndex, ruleWrites) {
 }
 
 /**
+ * Reports whether every rule after an index is a remainder that a fold split
+ * off, rather than a rule the author wrote in that place. Moving a rule back
+ * past such a remainder keeps the author's rules in their order: in
+ * `.a{display:block}.b{display:block;color:red}.c,.b{display:block}`, the
+ * `.b{color:red}` split off by folding `.a` into `.b` sat beside the
+ * `display:block` that `.c,.b` restates before the fold.
+ *
+ * @param  {Array}   result     The rules merged so far.
+ * @param  {number}  stopIndex  The index of the rule a fold would join.
+ * @param  {object}  foldIndex  The index from `createFoldIndex`, kept up to date with `result`.
+ * @return {boolean}            True when only comments and split remainders follow the index.
+ */
+function passesOnlySplitRemainders (result, stopIndex, foldIndex) {
+  return result.slice(stopIndex + 1).every((entry) => {
+    return entry.type === 'comment' || foldIndex.splitRemainders.has(entry);
+  });
+}
+
+/**
  * Folds a rule into the rule it restates, which may sit further back than the
  * rule immediately before it. The rule can only join an earlier rule when every
  * rule between them leaves the properties it writes alone, since its
  * declarations would otherwise reach its selectors from the earlier position.
  * Rules are only passed over when one of them has a shared nesting parent, so
- * the rules are kept in place unless moving them lets nesting remove repetition.
+ * the rules are kept in place unless moving them lets nesting remove repetition,
+ * or when all of them are remainders an earlier fold split off.
  *
  * A rule that restates another writes every property that rule writes, so the
  * only earlier rule it can be folded into is the last one that writes any of
@@ -875,14 +899,18 @@ function foldIntoRestatingRule (result, rule, foldIndex) {
     result.splice(previousRuleIndex, 1, ...merged);
     recordNestableRule(foldIndex, merged[0], previousRuleIndex);
     if (merged[1]) {
+      foldIndex.splitRemainders.add(merged[1]);
       recordFoldEntry(foldIndex, merged[1], previousRuleIndex + 1);
     }
     return true;
   }
 
   const stopIndex = findFoldStopIndex(foldIndex, getFoldEntryWrites(foldIndex, rule));
+  if (stopIndex < 0 || stopIndex === previousRuleIndex) {
+    return false;
+  }
   const passesNestableRule = foldIndex.nestableIndexes.at(-1) > stopIndex;
-  if (stopIndex < 0 || stopIndex === previousRuleIndex || !passesNestableRule) {
+  if (!passesNestableRule && !passesOnlySplitRemainders(result, stopIndex, foldIndex)) {
     return false;
   }
   const restated = mergeRuleIntoPredecessor(result[stopIndex], rule);
@@ -1012,6 +1040,7 @@ function gatherRuleMergeFacts (rule, context) {
     // Filled in by `getDeclaredIds` the first time a run reaches the rule
     declaredIds: null,
     preventsMerge: preventsCommonPropertyMerge(rule),
+    selectors: rule.selectors,
     selectorIds: rule.selectors.map((selector) => {
       return context.internSelector(normalizeSelectorWhitespace(selector));
     }),
@@ -1283,7 +1312,7 @@ function findMergingRunEnds (runFacts, start, context) {
   let end = start + 1;
   while (end < runFacts.length) {
     const facts = runFacts[end];
-    if (facts.preventsMerge) {
+    if (facts.preventsMerge || !canShareSelectorList(firstFacts.selectors, facts.selectors)) {
       break;
     }
     const declaredIds = getDeclaredIds(facts);
