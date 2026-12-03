@@ -64,7 +64,6 @@ function loadAllTests () {
 function runAllTests (allTests) {
   const now = new Date();
   for (const test of allTests) {
-    const testFolder = test.folder;
     const {
       testNumber,
       description,
@@ -72,38 +71,41 @@ function runAllTests (allTests) {
       folder,
       source
     } = test;
-    const actual = minifyCSS(source);
-    const rerun = minifyCSS(actual);
-    folders[folder].total++;
-    if (accepted.includes(actual)) {
-      pass++;
-    } else {
-      folders[folder].fail++;
-      fail++;
-      console.log({
-        id: '/copiedTests/' + testFolder + '/' + testNumber,
-        description,
-        source,
-        accepted,
-        actual
-      });
-    }
-    if (actual !== rerun) {
-      if (!folders.idempotency?.fail) {
+    if (folder !== 'idempotency') {
+      const actual = minifyCSS(source);
+      const rerun = minifyCSS(actual);
+      folders[folder].total++;
+      if (accepted.includes(actual)) {
+        pass++;
+      } else {
+        folders[folder].fail++;
         fail++;
+        console.log({
+          id: '/copiedTests/' + folder + '/' + testNumber,
+          description,
+          source,
+          accepted,
+          actual
+        });
       }
-      folders.idempotency.fail++;
-      console.log({
-        id: '/copiedTests/' + testFolder + '/' + testNumber,
-        description: 'This test has failed idempotency. ' +
-          'It\'s minified output should not change if minified again.',
-        source,
-        accepted,
-        actual,
-        rerun
-      });
+      if (actual !== rerun) {
+        if (folders.idempotency.fail === 0) {
+          fail++;
+        }
+        folders.idempotency.fail++;
+        console.log({
+          id: '/copiedTests/' + folder + '/' + testNumber,
+          description: 'This test has failed idempotency. ' +
+            'It\'s minified output should not change if minified again.',
+          source,
+          accepted,
+          actual,
+          rerun
+        });
+      }
     }
   }
+  folders.idempotency.total = 1;
   const time = (((new Date()) - now) / 1000) + 's';
   return time;
 }
