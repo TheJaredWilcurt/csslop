@@ -324,6 +324,41 @@ function findRepeatedMediaIndex (rules, mediaIndex) {
 }
 
 /**
+ * Reports whether an entry is a `@media` block with the given query.
+ *
+ * @param  {object}  entry  The AST entry to check.
+ * @param  {string}  query  The normalized media query to match.
+ * @return {boolean}        True when the entry is a `@media` block with the query.
+ */
+function isMediaWithQuery (entry, query) {
+  return entry.type === 'media' && normalizeMedia(entry.media) === query;
+}
+
+/**
+ * Collects, for each entry between two `@media` blocks with the same query,
+ * the leaf properties written by the blocks with that query that follow the
+ * entry. Merging moves those blocks above the entry when it is kept below the
+ * merged block, which is only safe when it writes none of their properties.
+ * The blocks before the entry already precede it, so they never stop the move.
+ *
+ * @param  {Array}      entriesBetween  The entries between the first and last block with the query.
+ * @param  {object}     lastMediaRule   The last `@media` block with the query.
+ * @param  {string}     query           The normalized media query of the blocks.
+ * @return {Array<Set>}                 The leaf properties written by the following blocks, for each entry between.
+ */
+function collectFollowingMediaWrites (entriesBetween, lastMediaRule, query) {
+  const followingWrites = new Array(entriesBetween.length);
+  let writes = collectWrittenLeafProperties([lastMediaRule]);
+  for (let i = entriesBetween.length - 1; i >= 0; i--) {
+    followingWrites[i] = writes;
+    if (isMediaWithQuery(entriesBetween[i], query)) {
+      writes = new Set([...writes, ...collectWrittenLeafProperties([entriesBetween[i]])]);
+    }
+  }
+  return followingWrites;
+}
+
+/**
  * Moves the reorderable entries that sit between a `@media` block and an earlier
  * block with the same query above that earlier block, whenever they write no
  * property the earlier block writes. Without the move, the two blocks are
@@ -342,18 +377,17 @@ function hoistRulesAboveRepeatedMedia (rules) {
     const query = normalizeMedia(result[mediaIndex].media);
     const entriesBetween = result.slice(earlierIndex + 1, mediaIndex);
     const repeatedMediaRules = entriesBetween.filter((entry) => {
-      return entry.type === 'media' && normalizeMedia(entry.media) === query;
+      return isMediaWithQuery(entry, query);
     });
     const mediaRules = [result[earlierIndex], ...repeatedMediaRules, result[mediaIndex]];
     const entriesBeforeMedia = [];
     const entriesAfterMedia = [];
-    const movedMediaWrites = collectWrittenLeafProperties(mediaRules.slice(1));
-    const allMediaWrites = collectWrittenLeafProperties(mediaRules);
+    const followingMediaWrites = collectFollowingMediaWrites(entriesBetween, result[mediaIndex], query);
     const precedingMediaRules = [mediaRules[0]];
     let canMerge = true;
 
-    for (const entry of entriesBetween) {
-      if (entry.type === 'media' && normalizeMedia(entry.media) === query) {
+    for (const [entryIndex, entry] of entriesBetween.entries()) {
+      if (isMediaWithQuery(entry, query)) {
         precedingMediaRules.push(entry);
         continue;
       }
@@ -365,17 +399,15 @@ function hoistRulesAboveRepeatedMedia (rules) {
       // An entry moves above the block when the rules it would pass cannot
       // change its cascade, and it does not pass an entry that stays behind.
       // Failing that, it moves below the block when it writes nothing the
-      // block writes. Another `@media` block only needs to avoid what the
-      // repeated blocks write, since it stays after the first block.
+      // blocks that follow it write, since only those blocks pass it.
       const entryWrites = collectWrittenLeafProperties([entry]);
-      const blockWritesToAvoid = entry.type === 'media' ? movedMediaWrites : allMediaWrites;
       const crossesEntriesAfter = entriesAfterMedia.some((entryAfter) => {
         return propertySetsOverlap(collectWrittenLeafProperties([entryAfter]), entryWrites);
       });
       const precedingWrites = collectStrongestLeafWrites(precedingMediaRules);
       if (!crossesEntriesAfter && !isBlockedAboveEarlierWrites(entry, precedingWrites)) {
         entriesBeforeMedia.push(entry);
-      } else if (!propertySetsOverlap(entryWrites, blockWritesToAvoid)) {
+      } else if (!propertySetsOverlap(entryWrites, followingMediaWrites[entryIndex])) {
         entriesAfterMedia.push(entry);
       } else {
         canMerge = false;
@@ -482,22 +514,16 @@ function mergeContainerRules (rules, mergeSelectorRules) {
  * @return {Array}                                      A new array of rules with consecutive identical `@media` blocks combined.
  */
 function mergeMediaRules (rules, mergeSelectorRules) {
-  const mediaMap = new Map();
   const result = [];
+  // Hoisting brings together every repeated block that can safely merge, so
+  // a block only merges into the block right before it. Any entry left
+  // between two blocks, even another `@media` block, writes a property that
+  // would change the cascade were the blocks merged across it.
   for (const rule of hoistRulesAboveRepeatedMedia(rules)) {
-    if (rule.type === 'media') {
-      const normalizedQuery = normalizeMedia(rule.media);
-      if (mediaMap.has(normalizedQuery)) {
-        mediaMap.get(normalizedQuery).rules.push(...(rule.rules || []));
-      } else {
-        mediaMap.set(normalizedQuery, rule);
-        result.push(rule);
-      }
+    const previousEntry = result.at(-1);
+    if (rule.type === 'media' && previousEntry && isMediaWithQuery(previousEntry, normalizeMedia(rule.media))) {
+      previousEntry.rules.push(...(rule.rules || []));
     } else {
-      // Clearing a map replaces its storage, so an already empty one is left alone
-      if (mediaMap.size) {
-        mediaMap.clear();
-      }
       result.push(rule);
     }
   }
