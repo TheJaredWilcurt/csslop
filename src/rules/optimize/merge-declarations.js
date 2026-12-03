@@ -1373,6 +1373,78 @@ function forgetChangedRuns (failedRunEnds, mergeStart, longestFailedRunSpan) {
 }
 
 /**
+ * Starts an empty run of adjacent rules for `mergeByDeclarations` to combine.
+ * Comments may sit between the rules of a run, so each is recorded by the rule
+ * it precedes: `commentsBefore[i]` holds the comments just before rule `i`,
+ * and its extra last slot holds the comments after the last rule.
+ *
+ * @return {object} The run, holding its `rules` and `commentsBefore`.
+ */
+function createRuleRun () {
+  return {
+    rules: [],
+    commentsBefore: [[]]
+  };
+}
+
+/**
+ * Adds a rule to the end of a run of adjacent rules.
+ *
+ * @param {object} run   The run from `createRuleRun`, updated in place.
+ * @param {object} rule  The AST rule node to add.
+ */
+function addRuleToRun (run, rule) {
+  run.rules.push(rule);
+  run.commentsBefore.push([]);
+}
+
+/**
+ * Adds a comment after the last rule of a run of adjacent rules.
+ *
+ * @param {object} run      The run from `createRuleRun`, updated in place.
+ * @param {object} comment  The AST comment node to add.
+ */
+function addCommentToRun (run, comment) {
+  run.commentsBefore.at(-1).push(comment);
+}
+
+/**
+ * Updates the comments of a run after some of its rules were merged. A comment
+ * between two rules that merged can no longer sit between them, so it moves
+ * after the merged rules, while every comment outside the merged rules stays
+ * where it was.
+ *
+ * @param {Array<Array>} commentsBefore   The comments before each rule of the run, updated in place.
+ * @param {number}       start            The index of the first merged rule.
+ * @param {number}       end              The exclusive end of the merged rules.
+ * @param {number}       mergedRuleCount  How many rules replaced the merged rules.
+ */
+function moveCommentsSpannedByMerge (commentsBefore, start, end, mergedRuleCount) {
+  const spannedComments = commentsBefore.slice(start + 1, end).flat();
+  const commentsBetweenMergedRules = Array.from({ length: mergedRuleCount - 1 }, () => {
+    return [];
+  });
+  const commentsAfterMergedRules = [...spannedComments, ...commentsBefore[end]];
+  commentsBefore.splice(start + 1, end - start, ...commentsBetweenMergedRules, commentsAfterMergedRules);
+}
+
+/**
+ * Lists the entries of a run of adjacent rules in order, with each comment
+ * just before the rule it precedes.
+ *
+ * @param  {object} run  The run from `createRuleRun`.
+ * @return {Array}       The rules and comments of the run.
+ */
+function listRuleRunEntries (run) {
+  const entries = [];
+  run.rules.forEach((rule, index) => {
+    entries.push(...run.commentsBefore[index], rule);
+  });
+  entries.push(...run.commentsBefore[run.rules.length]);
+  return entries;
+}
+
+/**
  * Combines common properties across a run of adjacent rules. When the whole run
  * shares nothing, each contiguous part of it is tried in turn, so two rules that
  * share a declaration still combine when a neighbor does not share it.
@@ -1383,12 +1455,16 @@ function forgetChangedRuns (failedRunEnds, mergeStart, longestFailedRunSpan) {
  * rules are tried again, since every other part is unchanged and has already
  * failed. A merge of the whole run ends the search.
  *
- * @param  {Array} adjacentRules  The consecutive rule nodes in the run.
- * @return {Array}                The rules after combining common properties.
+ * Comments between the rules of the run do not stop rules from merging, but
+ * only the comments between rules that merged are moved.
+ *
+ * @param  {object} run  The run of consecutive rule nodes from `createRuleRun`.
+ * @return {Array}       The rules after combining common properties, along with the comments of the run.
  */
-function mergeAdjacentRuleRunBySubruns (adjacentRules) {
-  if (adjacentRules.length < 2) {
-    return adjacentRules;
+function mergeAdjacentRuleRunBySubruns (run) {
+  const { rules, commentsBefore } = run;
+  if (rules.length < 2) {
+    return listRuleRunEntries(run);
   }
   const context = createRunMeasureContext();
   const getRuleMergeFacts = (rule) => {
@@ -1398,7 +1474,6 @@ function mergeAdjacentRuleRunBySubruns (adjacentRules) {
   // has already failed to merge, kept until a merge changes a rule it reached
   const failedRunEnds = [];
   let longestFailedRunSpan = 0;
-  const rules = [...adjacentRules];
   const runFacts = rules.map(getRuleMergeFacts);
   let start = 0;
   while (start < rules.length - 1) {
@@ -1414,14 +1489,16 @@ function mergeAdjacentRuleRunBySubruns (adjacentRules) {
       start++;
       continue;
     }
-    if (start === 0 && merge.end === rules.length) {
-      return merge.mergedRules;
-    }
+    const mergedWholeRun = start === 0 && merge.end === rules.length;
+    moveCommentsSpannedByMerge(commentsBefore, start, merge.end, merge.mergedRules.length);
     rules.splice(start, merge.end - start, ...merge.mergedRules);
+    if (mergedWholeRun) {
+      break;
+    }
     runFacts.splice(start, merge.end - start, ...merge.mergedRules.map(getRuleMergeFacts));
     start = forgetChangedRuns(failedRunEnds, start, longestFailedRunSpan);
   }
-  return rules;
+  return listRuleRunEntries(run);
 }
 
 /**
@@ -1442,22 +1519,20 @@ function mergeByDeclarations (rules) {
 
   // Pass to combine common properties across adjacent rules
   const finalResult = [];
-  let adjacentRules = [];
-  let heldComments = [];
+  let run = createRuleRun();
 
   for (const entry of result) {
     if (entry.type === 'rule' && entry.selectors?.length) {
-      adjacentRules.push(entry);
-    } else if (entry.type === 'comment' && adjacentRules.length) {
-      heldComments.push(entry);
+      addRuleToRun(run, entry);
+    } else if (entry.type === 'comment') {
+      addCommentToRun(run, entry);
     } else {
-      finalResult.push(...mergeAdjacentRuleRunBySubruns(adjacentRules), ...heldComments, entry);
-      adjacentRules = [];
-      heldComments = [];
+      finalResult.push(...mergeAdjacentRuleRunBySubruns(run), entry);
+      run = createRuleRun();
     }
   }
 
-  finalResult.push(...mergeAdjacentRuleRunBySubruns(adjacentRules), ...heldComments);
+  finalResult.push(...mergeAdjacentRuleRunBySubruns(run));
   return finalResult;
 }
 
