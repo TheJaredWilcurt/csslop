@@ -4,7 +4,10 @@
 
 import { splitTopLevelCommaList } from '../parser/source-search.js';
 import { combineLanguageSelectors } from '../rules/lang.js';
-import { combineLegacyAnySelectors } from '../rules/selectors.js';
+import {
+  canShareSelectorList,
+  combineLegacyAnySelectors
+} from '../rules/selectors.js';
 import { removeRedundantLayerStatementSemicolon } from '../rules/stringify.js';
 
 /**
@@ -86,25 +89,42 @@ function mergeAdjacentRulesWithIdenticalBodies (ruleStrings) {
       continue;
     }
     const lastResult = result[result.length - 1];
-    if (lastResult) {
-      const lastBody = extractRuleBody(lastResult);
-      const currentBody = extractRuleBody(ruleString);
-      const bodiesAreEquivalent = (
-        lastBody &&
-        currentBody &&
-        normalizeBodyForComparison(lastBody) === normalizeBodyForComparison(currentBody)
-      );
-      if (bodiesAreEquivalent) {
-        const lastSelector = lastResult.slice(0, lastResult.length - lastBody.length);
-        const currentSelector = ruleString.slice(0, ruleString.length - currentBody.length);
-        const combinedSelector = deduplicateSelectorList(lastSelector + ',' + currentSelector);
-        result[result.length - 1] = combinedSelector + lastBody;
-        continue;
-      }
+    const combinedRule = lastResult && combineRuleStrings(lastResult, ruleString);
+    if (combinedRule) {
+      result[result.length - 1] = combinedRule;
+    } else {
+      result.push(ruleString);
     }
-    result.push(ruleString);
   }
   return result;
+}
+
+/**
+ * Combines two stringified rules into one rule with a comma-separated selector
+ * list, when their declaration bodies are equivalent and their selectors can
+ * share a list.
+ *
+ * @param  {string}      firstRule   The earlier stringified CSS rule.
+ * @param  {string}      secondRule  The later stringified CSS rule.
+ * @return {string|null}             The combined rule, or null when the two rules cannot be combined.
+ */
+function combineRuleStrings (firstRule, secondRule) {
+  const firstBody = extractRuleBody(firstRule);
+  const secondBody = extractRuleBody(secondRule);
+  const bodiesAreEquivalent = (
+    firstBody &&
+    secondBody &&
+    normalizeBodyForComparison(firstBody) === normalizeBodyForComparison(secondBody)
+  );
+  if (!bodiesAreEquivalent) {
+    return null;
+  }
+  const firstSelector = firstRule.slice(0, firstRule.length - firstBody.length);
+  const secondSelector = secondRule.slice(0, secondRule.length - secondBody.length);
+  if (!canShareSelectorList(splitTopLevelCommaList(firstSelector), splitTopLevelCommaList(secondSelector))) {
+    return null;
+  }
+  return deduplicateSelectorList(firstSelector + ',' + secondSelector) + firstBody;
 }
 
 /**

@@ -57,10 +57,30 @@ const POSITIONAL_SHORTHAND_NAMES = [
 const familyWordsByShorthand = new Map();
 
 /**
+ * The words of a property name that only say which side, corner, or axis of a
+ * box the property sets, such as the `top` of `margin-top`. Every family of
+ * box properties uses them, so sharing one does not relate two properties:
+ * `padding-top` sets nothing `margin-top` does.
+ *
+ * @type {Set<string>}
+ */
+const POSITION_WORDS = new Set([
+  'block',
+  'bottom',
+  'end',
+  'inline',
+  'left',
+  'right',
+  'start',
+  'top'
+]);
+
+/**
  * Collects the hyphen separated words of a shorthand and of every longhand it
- * sets. Logical properties such as `padding-inline-start` describe the same box
- * as physical ones such as `padding-right`, but which physical side they map to
- * depends on the writing mode, so the words of the names are what relates them.
+ * sets, other than the words that only name a position. Logical properties
+ * such as `padding-inline-start` describe the same box as physical ones such
+ * as `padding-right`, but which physical side they map to depends on the
+ * writing mode, so the words of the names are what relates them.
  *
  * @param  {string} shorthandName  The CSS shorthand property name.
  * @return {Set}                   The words that mark a property as part of the same family.
@@ -70,10 +90,13 @@ function collectFamilyWords (shorthandName) {
   if (cachedWords) {
     return cachedWords;
   }
-  const words = new Set(shorthandName.split('-'));
-  for (const leafProperty of expandToLeafProperties(shorthandName)) {
-    for (const word of leafProperty.split('-')) {
-      words.add(word);
+  const names = [shorthandName, ...expandToLeafProperties(shorthandName)];
+  const words = new Set();
+  for (const name of names) {
+    for (const word of name.split('-')) {
+      if (!POSITION_WORDS.has(word)) {
+        words.add(word);
+      }
     }
   }
   familyWordsByShorthand.set(shorthandName, words);
@@ -81,14 +104,34 @@ function collectFamilyWords (shorthandName) {
 }
 
 /**
- * Checks whether a property might set part of the same box as a shorthand,
- * which it does when the two names have a word in common.
+ * Checks whether a property shares a leaf longhand with a shorthand, such as
+ * `top` and `inset`, whose names have no word in common.
  *
- * @param  {string}  property     The property name to classify.
- * @param  {Set}     familyWords  The words of the shorthand's family.
- * @return {boolean}              Whether the property belongs to the same family.
+ * @param  {string}  property       The property name to classify.
+ * @param  {string}  shorthandName  The CSS shorthand property name.
+ * @return {boolean}                Whether the two set a longhand in common.
  */
-function belongsToFamily (property, familyWords) {
+function sharesLeafProperty (property, shorthandName) {
+  const shorthandLeaves = expandToLeafProperties(shorthandName);
+  return [...expandToLeafProperties(property)].some((leafProperty) => {
+    return shorthandLeaves.has(leafProperty);
+  });
+}
+
+/**
+ * Checks whether a property might set part of the same box as a shorthand,
+ * which it does when it resets every property, when the two set a longhand in
+ * common, or when the two names share a word that names what the family sets.
+ *
+ * @param  {string}  property       The property name to classify.
+ * @param  {string}  shorthandName  The CSS shorthand property name.
+ * @return {boolean}                Whether the property belongs to the same family.
+ */
+function belongsToFamily (property, shorthandName) {
+  if (property === 'all' || sharesLeafProperty(property, shorthandName)) {
+    return true;
+  }
+  const familyWords = collectFamilyWords(shorthandName);
   return property.split('-').some((word) => {
     return familyWords.has(word);
   });
@@ -158,14 +201,13 @@ function isFoldPathClear (declarations, shorthandName, candidate) {
     return entry.index;
   }));
   const lastOverrideIndex = overrideEntries[overrideEntries.length - 1].index;
-  const familyWords = collectFamilyWords(shorthandName);
 
   for (let index = shorthandEntry.index + 1; index < lastOverrideIndex; index++) {
     if (foldedIndexes.has(index)) {
       continue;
     }
     const { property } = declarations[index];
-    if (!property || belongsToFamily(property, familyWords)) {
+    if (!property || belongsToFamily(property, shorthandName)) {
       return false;
     }
   }

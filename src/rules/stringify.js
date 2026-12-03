@@ -31,10 +31,12 @@ import {
 import { resolvePropertyDescriptors } from './property.js';
 import {
   combineLegacyAnySelectors,
+  containsNestingSelector,
   flattenNestingParentIsSelector,
   mergeAdjacentWherePseudoClasses,
   processIsSelector
 } from './selectors.js';
+import { isNestedRule } from './walk.js';
 
 /**
  * Renders an array of CSS declaration objects as a minified semicolon-separated string.
@@ -148,6 +150,75 @@ function stringifyChildRules (rules, context) {
   }).filter(Boolean);
   return removeRedundantLayerStatementSemicolon(ruleStrings).join('');
 }
+
+/**
+ * Renders a declaration that styles an element as a minified `property:value`
+ * string. A custom property's value was resolved to the token stream it holds
+ * before any pass read it, so it is written out as it is.
+ *
+ * @param  {object} declaration  The declaration AST node.
+ * @param  {object} context      The minification context.
+ * @return {string}              The minified `property:value` string.
+ */
+function stringifyStyleDeclaration (declaration, context) {
+  const property = unescapeIdent(declaration.property);
+  const value = isKeptAsTokenStream(property, context) ? declaration.value : minifyValueForOutput(declaration);
+  return property + ':' + value;
+}
+
+/**
+ * Joins the rendered declarations of a block with the rendered rules nested
+ * after them, separating the two with the semicolon that ends the last
+ * declaration, so the nested rule is not read as part of its value.
+ *
+ * @param  {string} renderedDeclarations  The semicolon-joined declarations of the block.
+ * @param  {string} renderedNestedRules   The concatenated nested rules of the block.
+ * @return {string}                       The body of the block, without its braces.
+ */
+function joinDeclarationsAndNestedRules (renderedDeclarations, renderedNestedRules) {
+  if (renderedDeclarations && renderedNestedRules && !renderedDeclarations.endsWith(';')) {
+    return renderedDeclarations + ';' + renderedNestedRules;
+  }
+  return renderedDeclarations + renderedNestedRules;
+}
+
+/**
+ * Reports whether the body of a grouping at-rule holds declarations that style
+ * an element, which only happens when the at-rule is nested in a style rule.
+ *
+ * @param  {Array}   entries  The entries of the at-rule body.
+ * @return {boolean}          Whether any entry is a declaration.
+ */
+function holdsStyleDeclarations (entries) {
+  return (entries || []).some((entry) => {
+    return entry.type === 'declaration' && Boolean(entry.property);
+  });
+}
+
+/**
+ * Renders the body of a grouping at-rule, such as `@media` or `@supports`.
+ * When the at-rule is nested inside a style rule, its body may hold the
+ * declarations that style the selected elements, followed by nested rules.
+ *
+ * @param  {Array}  entries  The entries of the at-rule body.
+ * @param  {object} context  The minification context.
+ * @return {string}          The minified body, without its braces.
+ */
+function stringifyGroupingRuleBody (entries, context) {
+  const declarations = (entries || []).filter((entry) => {
+    return entry.type === 'declaration' && entry.property;
+  });
+  const childRules = (entries || []).filter((entry) => {
+    return entry.type !== 'declaration';
+  });
+  const renderedDeclarations = declarations
+    .map((declaration) => {
+      return stringifyStyleDeclaration(declaration, context);
+    })
+    .join(';');
+  return joinDeclarationsAndNestedRules(renderedDeclarations, stringifyChildRules(childRules, context));
+}
+
 /**
  * Minifies a `@function` prelude (signature) by collapsing whitespace around
  * parameter separators (commas) and default value delimiters (colons).
@@ -332,6 +403,24 @@ function simplifyNegatedPseudoClasses (selector) {
 }
 
 /**
+ * Removes a leading `& ` from a nested selector, since a nested selector that
+ * holds no `&` is read as a descendant of its parent. When the rest of the
+ * selector still holds a `&`, nothing is implied, so the leading one stays:
+ * `& &` means a parent inside a parent, while `&` alone means the parent.
+ *
+ * @param  {string} selector  A selector with its whitespace already collapsed.
+ * @return {string}           The selector without a redundant leading `& `.
+ */
+function removeImpliedLeadingNestingSelector (selector) {
+  const leadingNestingSelector = '& ';
+  if (!selector.startsWith(leadingNestingSelector)) {
+    return selector;
+  }
+  const rest = selector.slice(leadingNestingSelector.length);
+  return containsNestingSelector(rest) ? selector : rest;
+}
+
+/**
  * Minifies a single selector's spacing, pseudo-classes, pseudo-elements, and
  * attribute selectors. Most selectors hold none of the patterns a group of
  * rewrites looks for, so each group only runs when its marker text is present.
@@ -365,8 +454,7 @@ function minifySelector (selector) {
   if (minified.includes(':not(')) {
     minified = simplifyNegatedPseudoClasses(minified);
   }
-  // Remove redundant leading "& " nesting selector
-  minified = minified.replace(/^& /, '');
+  minified = removeImpliedLeadingNestingSelector(minified);
   minified = mergeAdjacentWherePseudoClasses(minified);
   minified = minifyLanguageSelector(minified);
   return minified;
@@ -511,22 +599,16 @@ function stringifyRule (rule, context) {
     // The previous stringifyRule recursively calls stringifyRule.
 
     let innerDeclarations = declarations.filter((declaration) => {
-      return declaration.type !== 'rule' && declaration.type !== 'media';
+      return !isNestedRule(declaration);
     });
-    let nestedRules = declarations.filter((declaration) => {
-      return declaration.type === 'rule' || declaration.type === 'media';
-    });
+    let nestedRules = declarations.filter(isNestedRule);
 
     let renderedDeclarations = innerDeclarations
       .map((declaration) => {
         if (!declaration.property) {
           return '';
         }
-        const property = unescapeIdent(declaration.property);
-        // A custom property's value was resolved to the token stream it
-        // holds before any pass read it, so it is written out as it is
-        const value = isKeptAsTokenStream(property, context) ? declaration.value : minifyValueForOutput(declaration);
-        return [property, ':', value].join('');
+        return stringifyStyleDeclaration(declaration, context);
       })
       .join(';');
 
@@ -534,11 +616,7 @@ function stringifyRule (rule, context) {
       return stringifyRule(nestedRule, context);
     }).join('');
 
-    output.push(renderedDeclarations);
-    if (renderedDeclarations && renderedNested && !renderedDeclarations.endsWith(';')) {
-      output.push(';');
-    }
-    output.push(renderedNested);
+    output.push(joinDeclarationsAndNestedRules(renderedDeclarations, renderedNested));
 
     output.push('}');
     return output.join('');
@@ -555,18 +633,7 @@ function stringifyRule (rule, context) {
     } else {
       separator = ' ';
     }
-    const items = rule.rules || [];
-    const mediaDeclarations = items.filter((item) => {
-      return item.type === 'declaration' && item.property;
-    });
-    const subRules = items.filter((item) => {
-      return item.type !== 'declaration';
-    });
-    const renderedDeclarations = mediaDeclarations.map((declaration) => {
-      return [unescapeIdent(declaration.property), ':', minifyValueForOutput(declaration)].join('');
-    }).join(';');
-    const renderedRules = stringifyChildRules(subRules, context);
-    const children = [renderedDeclarations, renderedRules].filter(Boolean).join('');
+    const children = stringifyGroupingRuleBody(rule.rules, context);
     if (!children) {
       return '';
     }
@@ -574,7 +641,7 @@ function stringifyRule (rule, context) {
   }
 
   if (rule.type === 'starting-style') {
-    const children = stringifyChildRules(rule.rules, context);
+    const children = stringifyGroupingRuleBody(rule.rules, context);
     if (!children) {
       return '';
     }
@@ -584,7 +651,7 @@ function stringifyRule (rule, context) {
   if (rule.type === 'scope') {
     // Collapse whitespace around "to" keyword in @scope condition
     const scope = (rule.scope || '').trim().replace(/\s+to\s+/g, 'to ');
-    const children = stringifyChildRules(rule.rules, context);
+    const children = stringifyGroupingRuleBody(rule.rules, context);
     if (!children) {
       return '';
     }
@@ -593,11 +660,13 @@ function stringifyRule (rule, context) {
 
   if (rule.type === 'supports') {
     let supports = normalizeSupports(rule.supports);
-    let children = stringifyChildRules(rule.rules, context);
+    let children = stringifyGroupingRuleBody(rule.rules, context);
     if (!children) {
       return '';
     }
-    if (canUnwrapSupports(supports)) {
+    // Unwrapping a nested `@supports` that holds declarations would splice
+    // them into the body of its parent rule, so only a group of rules unwraps
+    if (canUnwrapSupports(supports) && !holdsStyleDeclarations(rule.rules)) {
       return children;
     }
     // A condition beginning with "(" can follow the at-rule name without whitespace.
@@ -675,10 +744,12 @@ function stringifyRule (rule, context) {
 
   if (rule.type === 'layer') {
     const layerNames = normalizeLayerNames(rule.layer);
+    // An anonymous layer has no name to separate from the at-rule name
+    const layerSeparator = layerNames ? ' ' : '';
     if (rule.rules && rule.rules.length) {
-      return '@layer ' + layerNames + '{' + stringifyChildRules(rule.rules, context) + '}';
+      return '@layer' + layerSeparator + layerNames + '{' + stringifyGroupingRuleBody(rule.rules, context) + '}';
     } else {
-      return '@layer ' + layerNames + ';';
+      return '@layer' + layerSeparator + layerNames + ';';
     }
   }
 
@@ -700,7 +771,7 @@ function stringifyRule (rule, context) {
       .replace(/\s+\)/g, ')');
     // Convert min-width/max-width to range syntax (e.g. min-width:768px → width>=768px)
     container = container.replace(/min-width:(\d+px)/gi, 'width>=$1').replace(/max-width:(\d+px)/gi, 'width<=$1');
-    let children = stringifyChildRules(rule.rules, context);
+    let children = stringifyGroupingRuleBody(rule.rules, context);
     if (!children) {
       return '';
     }

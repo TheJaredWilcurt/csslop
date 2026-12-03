@@ -5,8 +5,13 @@
 import { findTopLevelDelimiter } from '../../parser/source-search.js';
 
 import {
+  collectWrittenLeafProperties,
+  propertySetsOverlap
+} from './declaration-writes.js';
+import {
   createWrittenPropertiesCache,
-  findLastBlockingIndex
+  findLastBlockingIndex,
+  isCascadeOrderIrrelevant
 } from './reordering.js';
 import { createSiblingIndex } from './sibling-index.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
@@ -222,6 +227,49 @@ function findNestingParent (emittedRules, indexBySelector, childSelector) {
 }
 
 /**
+ * Reports whether a rule can nest under an earlier parent without changing
+ * the cascade. Nesting moves the rule back to the parent's position, across
+ * every sibling emitted after the parent, so none of those siblings may write
+ * a property the rule writes, unless one of the two always outranks the other:
+ * in `.a{color:tan}.x .b{color:red}.a .c{color:gold}`, nesting `.a .c` under
+ * `.a` would let `.x .b` win for an element matching both. The rules emitted
+ * so far gain nested rules as nesting goes on, so what each sibling writes is
+ * read from it as it is now.
+ *
+ * @param  {Array}   emittedRules  The rules emitted so far.
+ * @param  {number}  parentIndex   The index of the parent rule within the emitted rules.
+ * @param  {object}  rule          The rule that would nest under the parent.
+ * @return {boolean}               True when no crossed sibling contests a property the rule writes.
+ */
+function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
+  const movingProperties = collectWrittenLeafProperties([rule]);
+  for (let index = parentIndex + 1; index < emittedRules.length; index++) {
+    const sibling = emittedRules[index];
+    if (sibling.type !== 'comment' && contestsWrittenProperties(sibling, rule, movingProperties)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Reports whether a sibling a moving rule would cross could decide the cascade
+ * against it, which it can when the two write a property in common and the
+ * order between them is not settled by specificity alone.
+ *
+ * @param  {object}  sibling           The sibling AST entry the rule would cross.
+ * @param  {object}  movingRule        The rule that would move.
+ * @param  {Set}     movingProperties  The leaf properties the moving rule writes.
+ * @return {boolean}                   True when crossing the sibling could change the cascade.
+ */
+function contestsWrittenProperties (sibling, movingRule, movingProperties) {
+  return (
+    propertySetsOverlap(movingProperties, collectWrittenLeafProperties([sibling])) &&
+    !isCascadeOrderIrrelevant(sibling, movingRule)
+  );
+}
+
+/**
  * Checks whether every selector of a rule extends a parent selector, so the
  * rule would nest under that parent as a distinct child. A selector identical
  * to the parent would only nest as a bare `&`, and treating it as a child lets
@@ -367,7 +415,7 @@ function nestFlatRules (rules) {
     if (rule.selectors?.length === 1) {
       const childSelector = rule.selectors[0].trim();
       const nesting = findNestingParent(result, indexBySelector, childSelector);
-      if (nesting) {
+      if (nesting && canNestAcrossLaterSiblings(result, nesting.parentIndex, rule)) {
         const parentRule = result[nesting.parentIndex];
         parentRule.declarations = parentRule.declarations || [];
         parentRule.declarations.push({ ...rule, selectors: [nesting.nestedSelector] });
@@ -397,7 +445,7 @@ function nestFlatRules (rules) {
         nestedSelectors.push(nesting.nestedSelector);
       }
 
-      if (canNestAll && commonParentIndex !== null) {
+      if (canNestAll && commonParentIndex !== null && canNestAcrossLaterSiblings(result, commonParentIndex, rule)) {
         const parentRule = result[commonParentIndex];
         parentRule.declarations = parentRule.declarations || [];
         parentRule.declarations.push({ ...rule, selectors: nestedSelectors });

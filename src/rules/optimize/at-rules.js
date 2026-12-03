@@ -265,24 +265,26 @@ function collectStrongestLeafWrites (entries, baseSpecificity = [0, 0, 0], stron
 }
 
 /**
- * Reports whether an entry would change the cascade if it were moved above a
- * group of earlier rules. Only a rule of strictly lower specificity than the
- * entry is guaranteed to lose to it either way, so a preceding write of the
- * same property with at least the entry's weakest specificity blocks the move.
+ * Reports whether an entry would change the cascade if its order against a
+ * group of other rules were swapped, such as when it moves above earlier
+ * rules, or when later rules move above it. Only a rule of strictly lower
+ * specificity than the entry is guaranteed to lose to it either way, so a
+ * write of the same property with at least the entry's weakest specificity
+ * contests the swap.
  *
- * @param  {object}  entry            The entry that would move.
- * @param  {Map}     precedingWrites  Map of leaf property name to the strongest specificity the preceding rules write it with.
- * @return {boolean}                  True when the entry cannot be moved above the preceding rules.
+ * @param  {object}  entry            The entry whose order would be swapped.
+ * @param  {Map}     strongestWrites  Map of leaf property name to the strongest specificity the other rules write it with.
+ * @return {boolean}                  True when the order of the entry and the other rules cannot be swapped.
  */
-function isBlockedAboveEarlierWrites (entry, precedingWrites) {
+function isContestedByWrites (entry, strongestWrites) {
   const entryWrites = collectWrittenLeafProperties([entry]);
-  if (entryWrites.has('all') || precedingWrites.has('all')) {
-    return propertySetsOverlap(entryWrites, new Set(precedingWrites.keys()));
+  if (entryWrites.has('all') || strongestWrites.has('all')) {
+    return propertySetsOverlap(entryWrites, new Set(strongestWrites.keys()));
   }
   const weakestEntrySpecificity = minimumRuleSpecificity(entry.selectors || []);
   return [...entryWrites].some((leafProperty) => {
-    const strongestPreceding = precedingWrites.get(leafProperty);
-    return strongestPreceding !== undefined && compareSpecificity(strongestPreceding, weakestEntrySpecificity) >= 0;
+    const strongestOther = strongestWrites.get(leafProperty);
+    return strongestOther !== undefined && compareSpecificity(strongestOther, weakestEntrySpecificity) >= 0;
   });
 }
 
@@ -337,22 +339,24 @@ function isMediaWithQuery (entry, query) {
 /**
  * Collects, for each entry between two `@media` blocks with the same query,
  * the leaf properties written by the blocks with that query that follow the
- * entry. Merging moves those blocks above the entry when it is kept below the
- * merged block, which is only safe when it writes none of their properties.
- * The blocks before the entry already precede it, so they never stop the move.
+ * entry, each with the strongest specificity it is written with. Merging moves
+ * those blocks above the entry when it is kept below the merged block, which
+ * is only safe when the entry strictly outranks every one of their writes of a
+ * property it shares with them. The blocks before the entry already precede
+ * it, so they never stop the move.
  *
  * @param  {Array}      entriesBetween  The entries between the first and last block with the query.
  * @param  {object}     lastMediaRule   The last `@media` block with the query.
  * @param  {string}     query           The normalized media query of the blocks.
- * @return {Array<Set>}                 The leaf properties written by the following blocks, for each entry between.
+ * @return {Array<Map>}                 Map of leaf property name to its strongest specificity in the following blocks, for each entry between.
  */
 function collectFollowingMediaWrites (entriesBetween, lastMediaRule, query) {
   const followingWrites = new Array(entriesBetween.length);
-  let writes = collectWrittenLeafProperties([lastMediaRule]);
+  let writes = collectStrongestLeafWrites([lastMediaRule]);
   for (let i = entriesBetween.length - 1; i >= 0; i--) {
     followingWrites[i] = writes;
     if (isMediaWithQuery(entriesBetween[i], query)) {
-      writes = new Set([...writes, ...collectWrittenLeafProperties([entriesBetween[i]])]);
+      writes = collectStrongestLeafWrites([entriesBetween[i]], [0, 0, 0], new Map(writes));
     }
   }
   return followingWrites;
@@ -398,16 +402,16 @@ function hoistRulesAboveRepeatedMedia (rules) {
 
       // An entry moves above the block when the rules it would pass cannot
       // change its cascade, and it does not pass an entry that stays behind.
-      // Failing that, it moves below the block when it writes nothing the
-      // blocks that follow it write, since only those blocks pass it.
+      // Failing that, it moves below the block when the blocks that follow it,
+      // which are the only blocks that pass it, cannot change its cascade.
       const entryWrites = collectWrittenLeafProperties([entry]);
       const crossesEntriesAfter = entriesAfterMedia.some((entryAfter) => {
         return propertySetsOverlap(collectWrittenLeafProperties([entryAfter]), entryWrites);
       });
       const precedingWrites = collectStrongestLeafWrites(precedingMediaRules);
-      if (!crossesEntriesAfter && !isBlockedAboveEarlierWrites(entry, precedingWrites)) {
+      if (!crossesEntriesAfter && !isContestedByWrites(entry, precedingWrites)) {
         entriesBeforeMedia.push(entry);
-      } else if (!propertySetsOverlap(entryWrites, followingMediaWrites[entryIndex])) {
+      } else if (!isContestedByWrites(entry, followingMediaWrites[entryIndex])) {
         entriesAfterMedia.push(entry);
       } else {
         canMerge = false;

@@ -178,6 +178,18 @@ function alwaysOutranks (siblingRule, movingRule) {
 }
 
 /**
+ * Reports whether the order of two rules can never change the cascade, since
+ * one of them always outranks the other on every property they share.
+ *
+ * @param  {object}  firstRule   The first AST entry.
+ * @param  {object}  secondRule  The second AST entry.
+ * @return {boolean}             True when either rule always outranks the other.
+ */
+function isCascadeOrderIrrelevant (firstRule, secondRule) {
+  return alwaysOutranks(firstRule, secondRule) || alwaysOutranks(secondRule, firstRule);
+}
+
+/**
  * Finds the last sibling before a bound that writes a property and could still
  * decide the cascade against a moving rule. Siblings that always outrank the
  * moving rule are passed over, since they cannot block its move.
@@ -256,5 +268,6 @@ export {
   canMoveRuleAcrossRange,
   createWriteIndex,
   createWrittenPropertiesCache,
-  findLastBlockingIndex
+  findLastBlockingIndex,
+  isCascadeOrderIrrelevant
 };
