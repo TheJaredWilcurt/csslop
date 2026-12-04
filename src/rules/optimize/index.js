@@ -36,7 +36,8 @@ import {
 } from './merge-selectors.js';
 import {
   clearCandidateParentSelectorCache,
-  nestFlatRules
+  nestFlatRules,
+  placeNestedRulesInList
 } from './nest-rules.js';
 import {
   removeFullyOverriddenSelectors,
@@ -299,6 +300,11 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
+      return mergeMediaRules(rules, mergeSelectorRules);
+    }
+  },
+  {
+    run: function (rules) {
       return mergeByDeclarations(rules);
     },
     runWithCheckpoint: mergeByDeclarationsWithCheckpoint
@@ -368,6 +374,11 @@ const OPTIMIZATION_PASSES = [
     run: function (rules) {
       rules.forEach(factorSelectorBranches);
       return mergeIdenticalNestedRules(rules);
+    }
+  },
+  {
+    run: function (rules) {
+      return placeNestedRulesInList(rules);
     }
   }
 ];

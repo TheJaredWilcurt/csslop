@@ -132,6 +132,81 @@ function isDeclarationOverriddenLater (coverageByProperty, declaration, ruleInde
 }
 
 /**
+ * Grouping at-rules whose rules only apply while their condition holds. A later
+ * top-level rule applies in every case, so it overrides the rules inside these
+ * blocks whenever it covers them.
+ *
+ * @type {Set<string>}
+ */
+const CONDITIONAL_GROUPING_TYPES = new Set(['container', 'media', 'supports']);
+
+/**
+ * Removes a selector from a style rule's list when every declaration the rule
+ * would still give that selector is overridden by a later top-level rule for
+ * it. If the list empties out entirely, the rule is stripped of declarations
+ * so `removeEmptyRules` discards it.
+ *
+ * @param {object} rule                The AST rule node, pruned in place.
+ * @param {Map}    coverageBySelector  The index built by `indexFinalCoveringRuleBySelector`.
+ * @param {number} ruleIndex           The position of the rule, or of the grouping block holding it, among the top-level rules.
+ */
+function removeOverriddenSelectorsFromRule (rule, coverageBySelector, ruleIndex) {
+  if (rule.type !== 'rule' || !rule.selectors?.length) {
+    return;
+  }
+  const entries = rule.declarations || [];
+  // Removing a selector would also un-scope nested rules, which may depend
+  // on it, so only rules made purely of declarations qualify
+  const hasNestedContent = entries.some((entry) => {
+    return entry.type !== 'declaration';
+  });
+  if (hasNestedContent) {
+    return;
+  }
+  const declarations = entries.filter((entry) => {
+    return entry.type === 'declaration' && entry.property;
+  });
+  if (!declarations.length) {
+    return;
+  }
+  // Within a rule, any important declaration of a property makes the rule's
+  // write of that property important (a conservative stand-in for tracking
+  // which of several same-property declarations survives inside the rule)
+  const importantByProperty = new Map();
+  for (const declaration of declarations) {
+    if (isImportantDeclaration(declaration)) {
+      importantByProperty.set(declaration.property, true);
+    } else if (!importantByProperty.has(declaration.property)) {
+      importantByProperty.set(declaration.property, false);
+    }
+  }
+  const keptSelectors = rule.selectors.filter((selector) => {
+    const coverageByProperty = coverageBySelector.get(normalizeSelector(selector));
+    if (!coverageByProperty) {
+      return true;
+    }
+    // Keep the selector while at least one declaration is not conclusively
+    // overridden for it by a later rule
+    return declarations.some((declaration) => {
+      return !isDeclarationOverriddenLater(
+        coverageByProperty,
+        declaration,
+        ruleIndex,
+        importantByProperty.get(declaration.property)
+      );
+    });
+  });
+  if (keptSelectors.length !== rule.selectors.length) {
+    if (!keptSelectors.length) {
+      rule.declarations = entries.filter((entry) => {
+        return entry.type !== 'declaration';
+      });
+    }
+    rule.selectors = keptSelectors;
+  }
+}
+
+/**
  * Removes a selector from a rule's list when every declaration the rule would
  * still give that selector is overridden by a later rule that contains the same
  * selector. For example, if `h1,h2{color:red}` is followed by `h2{color:tan}`,
@@ -139,6 +214,10 @@ function isDeclarationOverriddenLater (coverageByProperty, declaration, ruleInde
  * A single-selector rule whose selector is overridden this way contributes
  * nothing at all. If the list empties out entirely, the rule is stripped of
  * declarations so `removeEmptyRules` discards it.
+ *
+ * Rules nested in a conditional `@media`, `@supports`, or `@container` block
+ * are pruned against the later top-level rules too, since those apply in every
+ * case the block does.
  *
  * @param  {Array} rules  The flat list of AST rule nodes.
  * @return {Array}        The rules with fully overridden selectors removed from their lists.
@@ -149,61 +228,13 @@ function removeFullyOverriddenSelectors (rules) {
   // coverage forward, so a single index built up front stays accurate.
   const coverageBySelector = indexFinalCoveringRuleBySelector(rules);
 
-  for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
-    const rule = rules[ruleIndex];
-    if (rule.type !== 'rule' || !rule.selectors?.length) {
-      continue;
-    }
-    const entries = rule.declarations || [];
-    // Removing a selector would also un-scope nested rules, which may depend
-    // on it, so only rules made purely of declarations qualify
-    const hasNestedContent = entries.some((entry) => {
-      return entry.type !== 'declaration';
-    });
-    if (hasNestedContent) {
-      continue;
-    }
-    const declarations = entries.filter((entry) => {
-      return entry.type === 'declaration' && entry.property;
-    });
-    if (!declarations.length) {
-      continue;
-    }
-    // Within a rule, any important declaration of a property makes the rule's
-    // write of that property important (a conservative stand-in for tracking
-    // which of several same-property declarations survives inside the rule)
-    const importantByProperty = new Map();
-    for (const declaration of declarations) {
-      if (isImportantDeclaration(declaration)) {
-        importantByProperty.set(declaration.property, true);
-      } else if (!importantByProperty.has(declaration.property)) {
-        importantByProperty.set(declaration.property, false);
+  for (const [ruleIndex, entry] of rules.entries()) {
+    if (CONDITIONAL_GROUPING_TYPES.has(entry.type)) {
+      for (const nestedRule of entry.rules || []) {
+        removeOverriddenSelectorsFromRule(nestedRule, coverageBySelector, ruleIndex);
       }
     }
-    const keptSelectors = rule.selectors.filter((selector) => {
-      const coverageByProperty = coverageBySelector.get(normalizeSelector(selector));
-      if (!coverageByProperty) {
-        return true;
-      }
-      // Keep the selector while at least one declaration is not conclusively
-      // overridden for it by a later rule
-      return declarations.some((declaration) => {
-        return !isDeclarationOverriddenLater(
-          coverageByProperty,
-          declaration,
-          ruleIndex,
-          importantByProperty.get(declaration.property)
-        );
-      });
-    });
-    if (keptSelectors.length !== rule.selectors.length) {
-      if (!keptSelectors.length) {
-        rule.declarations = entries.filter((entry) => {
-          return entry.type !== 'declaration';
-        });
-      }
-      rule.selectors = keptSelectors;
-    }
+    removeOverriddenSelectorsFromRule(entry, coverageBySelector, ruleIndex);
   }
   return rules;
 }

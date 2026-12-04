@@ -914,11 +914,17 @@ function foldIntoRestatingRule (result, rule, foldIndex) {
     return false;
   }
   const restated = mergeRuleIntoPredecessor(result[stopIndex], rule);
-  if (restated?.length !== 1) {
+  if (!restated) {
     return false;
   }
   result[stopIndex] = restated[0];
   recordNestableRule(foldIndex, restated[0], stopIndex);
+  if (restated[1]) {
+    // The remainder keeps the place the rule held, after every rule already merged
+    result.push(restated[1]);
+    foldIndex.splitRemainders.add(restated[1]);
+    recordFoldEntry(foldIndex, restated[1], result.length - 1);
+  }
   return true;
 }
 

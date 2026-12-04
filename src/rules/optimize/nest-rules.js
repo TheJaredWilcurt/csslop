@@ -398,6 +398,33 @@ function placeNestedRules (declarations, nestedRules) {
 }
 
 /**
+ * Places the nested rules of every style rule in a list, and of the rules
+ * nested within them, the way `nestFlatRules` places them. Rules that other
+ * passes nest after `nestFlatRules` ran are then ordered the same way they
+ * would be if the output were minified again.
+ *
+ * @param  {Array} rules  The AST rule nodes to place.
+ * @return {Array}        A new array of rules with their nested rules placed.
+ */
+function placeNestedRulesInList (rules) {
+  return rules.map((rule) => {
+    const hasNestedRules = rule.type === 'rule' && (rule.declarations || []).some((declaration) => {
+      return declaration.type === 'rule';
+    });
+    if (!hasNestedRules) {
+      return rule;
+    }
+    const innerRules = placeNestedRulesInList(rule.declarations.filter((declaration) => {
+      return declaration.type === 'rule';
+    }));
+    return {
+      ...rule,
+      declarations: placeNestedRules(rule.declarations, innerRules)
+    };
+  });
+}
+
+/**
  * Groups flat CSS rules into nested structures where a child selector can be expressed relative to a preceding parent, reducing output size through CSS nesting.
  *
  * @param  {Array} rules  The flat AST rule nodes to nest.
@@ -477,5 +504,6 @@ export {
   collectCandidateParentSelectors,
   createNestedSelectorMatcher,
   isSelectorWhitespace,
-  nestFlatRules
+  nestFlatRules,
+  placeNestedRulesInList
 };
