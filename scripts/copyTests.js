@@ -15,7 +15,7 @@ const __dirname = import.meta.dirname;
 /**
  * Copies the test files from css-minify-tests to the copiedTests folder.
  */
-export const copyTests = function () {
+const copyTests = function () {
   const originalTests = join(
     __dirname,
     '..',
