@@ -3,6 +3,7 @@
  */
 
 import { findTopLevelDelimiter } from '../../parser/source-search.js';
+import { isWhitespaceCharacter } from '../../utilities.js';
 
 import {
   collectWrittenLeafProperties,
@@ -88,8 +89,7 @@ function tryNestSelector (parentSelector, childSelector) {
  * @return {boolean}            Whether the character is whitespace.
  */
 function isSelectorWhitespace (character) {
-  // Match a single whitespace character
-  return (/\s/).test(character);
+  return isWhitespaceCharacter(character);
 }
 
 /**

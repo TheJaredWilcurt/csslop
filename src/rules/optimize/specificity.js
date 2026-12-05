@@ -154,11 +154,23 @@ function computeSpecificity (selector) {
 const specificityRangeCache = new Map();
 
 /**
+ * The specificity range of each rule's selector array seen during the current
+ * stylesheet. Passes replace a rule's selectors with a new array rather than
+ * changing the array in place, so a range stays valid for as long as its array
+ * lives, and a rule measured again skips joining its selectors into the key
+ * `specificityRangeCache` needs.
+ *
+ * @type {WeakMap<Array, {strongest: Array, weakest: Array}>}
+ */
+let specificityRangeBySelectors = new WeakMap();
+
+/**
  * Discards every memoized specificity range. The minifier calls this around
  * each stylesheet, so the cache does not outlive the pass that filled it.
  */
 function clearSpecificityCache () {
   specificityRangeCache.clear();
+  specificityRangeBySelectors = new WeakMap();
 }
 
 /**
@@ -204,6 +216,25 @@ function getSpecificityRange (selectorList) {
 }
 
 /**
+ * Returns the strongest and weakest specificity of a rule's selectors,
+ * measuring the selector list the first time its array is asked about.
+ *
+ * @param  {Array}  [selectors]  The rule's selector strings.
+ * @return {object}              The `strongest` and `weakest` [ids, classes, types] tuples.
+ */
+function getRuleSpecificityRange (selectors) {
+  if (!selectors) {
+    return getSpecificityRange('');
+  }
+  let range = specificityRangeBySelectors.get(selectors);
+  if (!range) {
+    range = getSpecificityRange(selectors.join(','));
+    specificityRangeBySelectors.set(selectors, range);
+  }
+  return range;
+}
+
+/**
  * Returns the maximum specificity tuple across a comma-separated selector list,
  * matching how a comma-separated group behaves as `:is()`.
  *
@@ -222,7 +253,7 @@ function maxSelectorSpecificity (selectorList) {
  * @return {Array}            The [ids, classes, types] specificity tuple.
  */
 function maximumRuleSpecificity (selectors) {
-  return maxSelectorSpecificity((selectors || []).join(','));
+  return getRuleSpecificityRange(selectors).strongest;
 }
 
 /**
@@ -235,7 +266,7 @@ function maximumRuleSpecificity (selectors) {
  * @return {Array}            The [ids, classes, types] specificity tuple.
  */
 function minimumRuleSpecificity (selectors) {
-  return getSpecificityRange((selectors || []).join(',')).weakest;
+  return getRuleSpecificityRange(selectors).weakest;
 }
 
 /**

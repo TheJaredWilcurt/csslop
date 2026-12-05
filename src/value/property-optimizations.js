@@ -406,7 +406,7 @@ function applyPropertyOptimizations (value, property, urlTokens) {
     });
   }
 
-  if (!PUNCTUATED_COMPONENT_PROPERTIES.has(property)) {
+  if (!PUNCTUATED_COMPONENT_PROPERTIES.has(property) && value.includes(')')) {
     // Restore space after close-paren when followed by an alphanumeric, hash, or hyphen
     value = value.replace(/\)(?=[0-9a-zA-Z#-])/g, ') ');
   }

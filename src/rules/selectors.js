@@ -12,6 +12,7 @@ import {
   splitTopLevelCommaList
 } from '../parser/source-search.js';
 import { tokenizeCssValue } from '../parser/tokenizer.js';
+import { isWhitespaceCharacter } from '../utilities.js';
 
 /**
  * The characters that end one compound selector of a complex selector: the
@@ -548,7 +549,7 @@ const SIMPLE_SELECTOR_STARTS = new Set(['#', '.', '[', ':', '&']);
  */
 function isSelectorPartBoundary (character) {
   // Combinators, whitespace, parentheses, and comma all delimit selector parts
-  return /\s/.test(character) || character === '>' || character === '+' || character === '~' || character === '(' || character === ')' || character === ',';
+  return isWhitespaceCharacter(character) || character === '>' || character === '+' || character === '~' || character === '(' || character === ')' || character === ',';
 }
 
 /**
@@ -827,6 +828,11 @@ function isNestingSelectorToken (token) {
  * @return {number}           The number of nesting selectors in the selector.
  */
 function countNestingSelectors (selector) {
+  // A nesting selector is always written as a literal ampersand, so a
+  // selector without one is not tokenized at all
+  if (!selector.includes('&')) {
+    return 0;
+  }
   return tokenizeCssValue(selector).filter(isNestingSelectorToken).length;
 }
 
@@ -920,7 +926,28 @@ function describeSelectorListVendors (selectors) {
  * @return {boolean}                  True when the selectors can share one list.
  */
 function canShareSelectorList (firstSelectors, secondSelectors) {
-  if (describeSelectorListVendors(firstSelectors) === describeSelectorListVendors(secondSelectors)) {
+  return canShareDescribedSelectorLists(
+    firstSelectors,
+    describeSelectorListVendors(firstSelectors),
+    secondSelectors,
+    describeSelectorListVendors(secondSelectors)
+  );
+}
+
+/**
+ * Reports whether the selectors of two rules can be combined into a single
+ * selector list, as `canShareSelectorList` does, for lists whose vendors were
+ * already described by `describeSelectorListVendors`. A caller comparing the
+ * same list against many others describes it once instead of on every check.
+ *
+ * @param  {Array}   firstSelectors   The selectors of the first rule.
+ * @param  {string}  firstVendors     The vendor description of the first rule's selectors.
+ * @param  {Array}   secondSelectors  The selectors of the second rule.
+ * @param  {string}  secondVendors    The vendor description of the second rule's selectors.
+ * @return {boolean}                  True when the selectors can share one list.
+ */
+function canShareDescribedSelectorLists (firstSelectors, firstVendors, secondSelectors, secondVendors) {
+  if (firstVendors === secondVendors) {
     return true;
   }
   const combinedSelectors = combineLegacyAnySelectors([...firstSelectors, ...secondSelectors]);
@@ -928,11 +955,13 @@ function canShareSelectorList (firstSelectors, secondSelectors) {
 }
 
 export {
+  canShareDescribedSelectorLists,
   canShareSelectorList,
   combineLegacyAnySelectors,
   containsNestingSelector,
   containsPseudoElement,
   countNestingSelectors,
+  describeSelectorListVendors,
   expandDecomposableIsSelector,
   findNextFunctionCallOutsideStrings,
   flattenNestingParentIsSelector,
