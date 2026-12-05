@@ -214,7 +214,6 @@ function consumeComma (scanner) {
 export {
   CHARACTER_CODE,
   characterCodeAt,
-  consumeCharacter,
   consumeCloseBrace,
   consumeColon,
   consumeComma,

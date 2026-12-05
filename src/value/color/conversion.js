@@ -569,10 +569,6 @@ export {
   convertOklabToHex,
   convertOklchToHex,
   shortestColor,
-  srgbToOklab,
-  oklabToSrgb,
-  oklabToOklch,
-  oklchToOklab,
   rgbToOklab,
   rgbToOklch,
   oklabToRgb
