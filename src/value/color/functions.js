@@ -510,18 +510,41 @@ const COLOR_FUNCTION_OPENING_PATTERN = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch
  * @return {string}        The value with a space after each color function that needs one.
  */
 function separateColorFunctionsFromFollowingTokens (value) {
-  return replaceOutsideStringsAndUrls(value, (segment) => {
-    const closingIndexes = new Set();
-    for (const match of segment.matchAll(COLOR_FUNCTION_OPENING_PATTERN)) {
-      const openingIndex = match.index + match[0].length - 1;
-      closingIndexes.add(findMatchingParenthesis(segment, openingIndex));
-    }
-    return segment.split('').map((character, index) => {
-      // Match an identifier character, digit, or minus sign, which a hash token would absorb
-      const needsSpace = closingIndexes.has(index) && /[\w-]/.test(segment[index + 1] ?? '');
-      return needsSpace ? character + ' ' : character;
-    }).join('');
+  return replaceOutsideStringsAndUrls(value, separateSegmentColorFunctions);
+}
+
+/**
+ * Writes a space after each color function in a segment of a value that is
+ * directly followed by text a hash token would absorb. Only the closing
+ * parentheses of the color functions are looked at, so a segment without a
+ * color function is returned as it is.
+ *
+ * @param  {string} segment  A segment of a value, outside strings and URLs.
+ * @return {string}          The segment with a space after each color function that needs one.
+ */
+function separateSegmentColorFunctions (segment) {
+  const closingIndexes = new Set();
+  for (const match of segment.matchAll(COLOR_FUNCTION_OPENING_PATTERN)) {
+    const openingIndex = match.index + match[0].length - 1;
+    closingIndexes.add(findMatchingParenthesis(segment, openingIndex));
+  }
+  if (!closingIndexes.size) {
+    return segment;
+  }
+  const ascendingClosingIndexes = [...closingIndexes].sort((first, second) => {
+    return first - second;
   });
+  let separated = '';
+  let copiedUpTo = 0;
+  for (const closingIndex of ascendingClosingIndexes) {
+    // Match an identifier character, digit, or minus sign, which a hash token would absorb
+    const needsSpace = closingIndex >= 0 && /[\w-]/.test(segment[closingIndex + 1] ?? '');
+    if (needsSpace) {
+      separated += segment.slice(copiedUpTo, closingIndex + 1) + ' ';
+      copiedUpTo = closingIndex + 1;
+    }
+  }
+  return separated + segment.slice(copiedUpTo);
 }
 
 /**

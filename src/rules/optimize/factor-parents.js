@@ -190,6 +190,36 @@ function movesNestingSelector (selector, split) {
 }
 
 /**
+ * Splits every selector of a list the same way, stopping at the first selector
+ * that cannot be split, that would move one of its nesting selectors into the
+ * nested part, or whose nested part differs from the first selector's, since
+ * any one of those leaves nothing to factor.
+ *
+ * @param  {Array}                           selectors      The selectors to split.
+ * @param  {function(string): (object|null)} splitSelector  Splits one selector into its `head` and `nestedSelector`.
+ * @return {object|null}                                    The `heads` of the selectors and the `nestedSelector` they share, or null when the selectors do not all split into the same nested part.
+ */
+function splitSelectorsSharingNestedSelector (selectors, splitSelector) {
+  const heads = [];
+  let nestedSelector = null;
+  for (const selector of selectors) {
+    const split = splitSelector(selector);
+    if (split === null || movesNestingSelector(selector, split)) {
+      return null;
+    }
+    nestedSelector = nestedSelector ?? split.nestedSelector;
+    if (split.nestedSelector !== nestedSelector) {
+      return null;
+    }
+    heads.push(split.head);
+  }
+  return {
+    heads,
+    nestedSelector
+  };
+}
+
+/**
  * Rewrites a multi-selector rule into a wrapper rule that nests the part of
  * every selector that they share, when splitting each selector the same way
  * leaves heads that can be grouped. The heads join a comma list, which
@@ -201,29 +231,17 @@ function movesNestingSelector (selector, split) {
  * @return {object|null}                                    The `factoredLength` and the rewritten `rule`, or null when this split cannot factor the rule into something shorter.
  */
 function factorRuleBySplit (rule, splitSelector) {
-  const splits = rule.selectors.map(splitSelector);
-  const canSplitEverySelector = splits.every((split, index) => {
-    return split !== null && !movesNestingSelector(rule.selectors[index], split);
-  });
-  if (!canSplitEverySelector) {
+  const sharedSplit = splitSelectorsSharingNestedSelector(rule.selectors, splitSelector);
+  if (!sharedSplit) {
     return null;
   }
-  const nestedSelector = splits[0].nestedSelector;
-  const allShareNestedSelector = splits.every((split) => {
-    return split.nestedSelector === nestedSelector;
-  });
-  if (!allShareNestedSelector) {
-    return null;
-  }
-  const heads = splits.map((split) => {
-    return split.head;
-  });
-  if (!selectorsShareSpecificity(heads) || new Set(heads).size !== heads.length) {
+  const { heads, nestedSelector } = sharedSplit;
+  if (new Set(heads).size !== heads.length) {
     return null;
   }
   const flatLength = rule.selectors.join(',').length;
   const factoredLength = heads.join(',').length + nestedSelector.length + 2;
-  if (factoredLength > flatLength) {
+  if (factoredLength > flatLength || !selectorsShareSpecificity(heads)) {
     return null;
   }
   return {
@@ -294,6 +312,66 @@ function collectSharedParentCandidates (rule) {
 }
 
 /**
+ * Memoizes, for each trimmed first selector seen during the current
+ * stylesheet, the candidate parents from `collectSharedParentCandidates` that
+ * can serve as a nesting wrapper at all. Factoring visits the same rules on
+ * every pass, so each selector's candidates are only filtered once.
+ *
+ * @type {Map<string, Array<string>>}
+ */
+const viableParentCandidatesBySelector = new Map();
+
+/**
+ * Discards every memoized list of viable parent candidates. The minifier calls
+ * this around each stylesheet, so the cache does not outlive the pass that
+ * filled it.
+ */
+function clearViableParentCandidateCache () {
+  viableParentCandidatesBySelector.clear();
+}
+
+/**
+ * Lists the candidate parents of a rule that can serve as a nesting wrapper,
+ * in the order `collectSharedParentCandidates` gives them. A wrapper cannot be
+ * empty, be the nesting selector itself, or hold a pseudo-element, since
+ * nothing can nest under a pseudo-element. The returned list is shared, so it
+ * must not be changed.
+ *
+ * @param  {object}        rule  The AST rule node whose candidates are listed.
+ * @return {Array<string>}       The viable candidate parent selector strings.
+ */
+function collectViableParentCandidates (rule) {
+  const firstSelector = rule.selectors[0].trim();
+  let candidates = viableParentCandidatesBySelector.get(firstSelector);
+  if (!candidates) {
+    candidates = [...collectSharedParentCandidates(rule)].filter((candidateParent) => {
+      return Boolean(candidateParent) && candidateParent !== '&' && !containsPseudoElement(candidateParent);
+    });
+    viableParentCandidatesBySelector.set(firstSelector, candidates);
+  }
+  return candidates;
+}
+
+/**
+ * Counts the characters a selector list takes up once each selector is trimmed
+ * and the selectors are joined with commas, without building the joined text.
+ *
+ * @param  {Array}  selectors  The selector strings.
+ * @return {number}            The number of characters of the joined list.
+ */
+function measureSelectorListCharacters (selectors) {
+  if (!selectors.length) {
+    return 0;
+  }
+  // Every selector after the first is preceded by a comma
+  let total = selectors.length - 1;
+  for (const selector of selectors) {
+    total += selector.trim().length;
+  }
+  return total;
+}
+
+/**
  * Counts the characters a list of rules takes up as selector text. Each rule
  * counts its selectors, its braces, and every rule nested within it, while
  * plain declarations count for nothing.
@@ -302,19 +380,14 @@ function collectSharedParentCandidates (rule) {
  * @return {number}        The number of characters the rules take up.
  */
 function measureRuleCharacters (rules) {
-  return rules.reduce((total, rule) => {
-    if (rule.type !== 'rule') {
-      return total;
+  let total = 0;
+  for (const rule of rules) {
+    if (rule.type === 'rule') {
+      // The two braces wrap the rule's declarations
+      total += measureSelectorListCharacters(rule.selectors || []) + 2 + measureRuleCharacters(rule.declarations || []);
     }
-    const selectorText = (rule.selectors || []).map((selector) => {
-      return selector.trim();
-    }).join(',');
-    const nestedRules = (rule.declarations || []).filter((declaration) => {
-      return declaration.type === 'rule';
-    });
-    // The two braces wrap the rule's declarations
-    return total + selectorText.length + 2 + measureRuleCharacters(nestedRules);
-  }, 0);
+  }
+  return total;
 }
 
 /**
@@ -461,6 +534,30 @@ function collectSiblingRun (rules, startIndex, parentSelector, siblingIndex) {
 }
 
 /**
+ * Reports whether enough siblings could nest under a candidate parent for a
+ * run to share it. A run only ever holds rules whose first selector could nest
+ * under the parent, from the start index on, and a run of a single rule only
+ * shares the parent between several selectors of that rule. Most candidates
+ * of a stylesheet are reached by nothing but the rule they came from, so they
+ * are settled here without collecting a run.
+ *
+ * @param  {Array}   rules           The sibling AST entries.
+ * @param  {number}  startIndex      The index the run would start at.
+ * @param  {string}  parentSelector  The candidate parent selector.
+ * @param  {object}  siblingIndex    The lookups built by `createSiblingIndex` for the siblings.
+ * @return {boolean}                 False when no run starting at the index can share the parent.
+ */
+function couldShareParent (rules, startIndex, parentSelector, siblingIndex) {
+  const candidateIndexes = siblingIndex.findNestingCandidates(parentSelector.trim());
+  const firstPosition = findFirstPositionAtLeast(candidateIndexes, startIndex);
+  const remainingCandidates = candidateIndexes.length - firstPosition;
+  if (remainingCandidates !== 1) {
+    return remainingCandidates > 1;
+  }
+  return rules[candidateIndexes[firstPosition]].selectors.length > 1;
+}
+
+/**
  * Groups consecutive sibling rules that share a common leading selector
  * portion (such as `.foo` in `.foo .a`, `.foo .b`, or `.menu .item` in
  * `.menu .item:hover .x`) into a synthesized parent rule with the shared
@@ -493,8 +590,8 @@ function factorCommonParentsPass (rules, allowTrailingCompound = false) {
       continue;
     }
     let bestGrouping = null;
-    for (const candidateParent of collectSharedParentCandidates(rule)) {
-      if (!candidateParent || candidateParent === '&' || containsPseudoElement(candidateParent)) {
+    for (const candidateParent of collectViableParentCandidates(rule)) {
+      if (!couldShareParent(rules, index, candidateParent, siblingIndex)) {
         continue;
       }
       const { end, retainedEntries, run } = collectSiblingRun(rules, index, candidateParent, siblingIndex);
@@ -653,6 +750,7 @@ function factorSelectorBranches (rule) {
 }
 
 export {
+  clearViableParentCandidateCache,
   factorCommonParents,
   factorSelectorBranches
 };

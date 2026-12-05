@@ -32,7 +32,36 @@ function isCustomProperty (property) {
   return Boolean(property) && property.startsWith('--');
 }
 
+/**
+ * The ASCII characters a `\s` regular expression treats as whitespace: tab,
+ * line feed, vertical tab, form feed, carriage return, and space.
+ *
+ * @type {Set<string>}
+ */
+const ASCII_WHITESPACE_CHARACTERS = new Set(['\t', '\n', '\v', '\f', '\r', ' ']);
+
+/**
+ * Determines whether a character is whitespace, the way a `\s` regular
+ * expression does. Text is often scanned one character at a time, so the ASCII
+ * characters, which are nearly all of them, are looked up directly instead of
+ * running a regular expression for each one.
+ *
+ * @param  {string}  character  A single character, or undefined past the end of a string.
+ * @return {boolean}            Whether the character is whitespace.
+ */
+function isWhitespaceCharacter (character) {
+  if (!character) {
+    return false;
+  }
+  if (character.charCodeAt(0) < 128) {
+    return ASCII_WHITESPACE_CHARACTERS.has(character);
+  }
+  // Match a single non-ASCII whitespace character
+  return (/\s/).test(character);
+}
+
 export {
   isCustomProperty,
+  isWhitespaceCharacter,
   resolveUnicodeEscape
 };

@@ -15,6 +15,7 @@ import {
   isPropertyDeclaration,
   propertySetsOverlap
 } from './declaration-writes.js';
+import { findFirstPositionAtLeast } from './sorted-indexes.js';
 import {
   addSpecificity,
   compareSpecificity,
@@ -235,33 +236,74 @@ function foldRepeatedMediaRules (rules) {
 }
 
 /**
- * Maps every leaf property a list of AST entries writes to the strongest
- * specificity that write is applied with. Nested rules add their selectors'
- * specificity to the rule they are nested in, as they only match through it.
+ * Describes a declaration by the property it names and the value it holds once
+ * minified. Two declarations with the same description write the same value to
+ * the same property, so the order they are applied in never changes the cascade.
  *
- * @param  {Array} entries                The AST entries to search.
- * @param  {Array} baseSpecificity        The specificity the entries are nested under.
- * @param  {Map}   [strongestByProperty]  The map the strongest specificities are added to.
- * @return {Map}                          Map of leaf property name to its strongest [ids, classes, types] specificity.
+ * @param  {object} declaration  The property declaration.
+ * @return {string}              The property name and minified value.
  */
-function collectStrongestLeafWrites (entries, baseSpecificity = [0, 0, 0], strongestByProperty = new Map()) {
+function describeDeclarationWrite (declaration) {
+  return declaration.property + ':' + minifyValue(declaration);
+}
+
+/**
+ * Lists every write a list of AST entries makes to a leaf property, with the
+ * specificity the write is applied with and the description of the declaration
+ * making it. Nested rules add their selectors' specificity to the rule they are
+ * nested in, as they only match through it.
+ *
+ * @param  {Array} entries            The AST entries to search.
+ * @param  {Array} [baseSpecificity]  The specificity the entries are nested under.
+ * @param  {Array} [writes]           The list the writes are added to.
+ * @return {Array}                    The writes, each as `{ leafProperty, specificity, description }`.
+ */
+function collectLeafWrites (entries, baseSpecificity = [0, 0, 0], writes = []) {
   for (const entry of entries) {
     if (isPropertyDeclaration(entry)) {
+      const description = describeDeclarationWrite(entry);
       for (const leafProperty of expandToOverridableProperties(entry.property)) {
-        const strongestSoFar = strongestByProperty.get(leafProperty);
-        if (!strongestSoFar || compareSpecificity(baseSpecificity, strongestSoFar) > 0) {
-          strongestByProperty.set(leafProperty, baseSpecificity);
-        }
+        writes.push({ description, leafProperty, specificity: baseSpecificity });
       }
       continue;
     }
     const entrySpecificity = entry.selectors?.length ?
       addSpecificity(baseSpecificity, maximumRuleSpecificity(entry.selectors)) :
       baseSpecificity;
-    collectStrongestLeafWrites(entry.declarations || [], entrySpecificity, strongestByProperty);
-    collectStrongestLeafWrites(entry.rules || [], entrySpecificity, strongestByProperty);
+    collectLeafWrites(entry.declarations || [], entrySpecificity, writes);
+    collectLeafWrites(entry.rules || [], entrySpecificity, writes);
   }
-  return strongestByProperty;
+  return writes;
+}
+
+/**
+ * Memoizes the leaf properties and the leaf writes of each entry that a single
+ * hoisting pass looks at. The pass only reorders entries and never rewrites
+ * them, so an entry compared against many others only has to be expanded once.
+ *
+ * @return {object} The `writtenProperties` and `leafWrites` lookups, each taking an entry.
+ */
+function createEntryWriteLookup () {
+  const writtenPropertiesByEntry = new Map();
+  const leafWritesByEntry = new Map();
+  return {
+    writtenProperties: function (entry) {
+      let writtenProperties = writtenPropertiesByEntry.get(entry);
+      if (!writtenProperties) {
+        writtenProperties = collectWrittenLeafProperties([entry]);
+        writtenPropertiesByEntry.set(entry, writtenProperties);
+      }
+      return writtenProperties;
+    },
+    leafWrites: function (entry) {
+      let leafWrites = leafWritesByEntry.get(entry);
+      if (!leafWrites) {
+        leafWrites = collectLeafWrites([entry]);
+        leafWritesByEntry.set(entry, leafWrites);
+      }
+      return leafWrites;
+    }
+  };
 }
 
 /**
@@ -270,21 +312,43 @@ function collectStrongestLeafWrites (entries, baseSpecificity = [0, 0, 0], stron
  * rules, or when later rules move above it. Only a rule of strictly lower
  * specificity than the entry is guaranteed to lose to it either way, so a
  * write of the same property with at least the entry's weakest specificity
- * contests the swap.
+ * contests the swap, unless it writes the same value the entry writes, which
+ * the order cannot change. `all` writes every property, so when either side
+ * writes it, any write at all on both sides contests the swap.
  *
- * @param  {object}  entry            The entry whose order would be swapped.
- * @param  {Map}     strongestWrites  Map of leaf property name to the strongest specificity the other rules write it with.
- * @return {boolean}                  True when the order of the entry and the other rules cannot be swapped.
+ * The other rules are the `@media` blocks of a write index whose position
+ * falls within a range, such as the blocks before the entry, or the blocks
+ * after it.
+ *
+ * @param  {object}  entry        The entry whose order would be swapped.
+ * @param  {object}  writeIndex   The writes of the `@media` blocks, from `createMediaWriteIndex`.
+ * @param  {object}  range        The exclusive `after` and `before` positions of the blocks the entry is swapped with.
+ * @param  {object}  writeLookup  The memoized entry writes, from `createEntryWriteLookup`.
+ * @return {boolean}              True when the order of the entry and the other rules cannot be swapped.
  */
-function isContestedByWrites (entry, strongestWrites) {
-  const entryWrites = collectWrittenLeafProperties([entry]);
-  if (entryWrites.has('all') || strongestWrites.has('all')) {
-    return propertySetsOverlap(entryWrites, new Set(strongestWrites.keys()));
+function isContestedByMediaWrites (entry, writeIndex, range, writeLookup) {
+  const entryProperties = writeLookup.writtenProperties(entry);
+  const resetAllWrites = writeIndex.writesByLeaf.get('all');
+  if (entryProperties.has('all') || (resetAllWrites && hasPositionInRange(resetAllWrites.positions, range))) {
+    return entryProperties.size > 0 && hasPositionInRange(writeIndex.writingPositions, range);
   }
   const weakestEntrySpecificity = minimumRuleSpecificity(entry.selectors || []);
-  return [...entryWrites].some((leafProperty) => {
-    const strongestOther = strongestWrites.get(leafProperty);
-    return strongestOther !== undefined && compareSpecificity(strongestOther, weakestEntrySpecificity) >= 0;
+  return writeLookup.leafWrites(entry).some((entryWrite) => {
+    const leafWrites = writeIndex.writesByLeaf.get(entryWrite.leafProperty);
+    if (!leafWrites) {
+      return false;
+    }
+    const { positions, writes } = leafWrites;
+    for (let i = findFirstPositionAtLeast(positions, range.after + 1); i < positions.length && positions[i] < range.before; i++) {
+      const otherWrite = writes[i];
+      if (
+        otherWrite.description !== entryWrite.description &&
+        compareSpecificity(otherWrite.specificity, weakestEntrySpecificity) >= 0
+      ) {
+        return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -337,29 +401,137 @@ function isMediaWithQuery (entry, query) {
 }
 
 /**
- * Collects, for each entry between two `@media` blocks with the same query,
- * the leaf properties written by the blocks with that query that follow the
- * entry, each with the strongest specificity it is written with. Merging moves
- * those blocks above the entry when it is kept below the merged block, which
- * is only safe when the entry strictly outranks every one of their writes of a
- * property it shares with them. The blocks before the entry already precede
- * it, so they never stop the move.
+ * Reports whether an ascending list of positions holds one that falls strictly
+ * between two bounds.
  *
- * @param  {Array}      entriesBetween  The entries between the first and last block with the query.
- * @param  {object}     lastMediaRule   The last `@media` block with the query.
- * @param  {string}     query           The normalized media query of the blocks.
- * @return {Array<Map>}                 Map of leaf property name to its strongest specificity in the following blocks, for each entry between.
+ * @param  {Array<number>} positions  The ascending whole-number positions to search.
+ * @param  {object}        range      The exclusive `after` and `before` bounds.
+ * @return {boolean}                  True when a position lies within the range.
  */
-function collectFollowingMediaWrites (entriesBetween, lastMediaRule, query) {
-  const followingWrites = new Array(entriesBetween.length);
-  let writes = collectStrongestLeafWrites([lastMediaRule]);
-  for (let i = entriesBetween.length - 1; i >= 0; i--) {
-    followingWrites[i] = writes;
-    if (isMediaWithQuery(entriesBetween[i], query)) {
-      writes = collectStrongestLeafWrites([entriesBetween[i]], [0, 0, 0], new Map(writes));
+function hasPositionInRange (positions, range) {
+  const firstPosition = findFirstPositionAtLeast(positions, range.after + 1);
+  return firstPosition < positions.length && positions[firstPosition] < range.before;
+}
+
+/**
+ * Indexes the writes of every `@media` block that is about to be brought
+ * together by its position, so the writes of the blocks before any entry, or
+ * after it, can be read off with a binary search instead of being regrouped
+ * for every entry. Positions are listed in ascending order.
+ *
+ * @param  {Array<object>} mediaBlocks  Each block's `position` and `rule`, in ascending position order.
+ * @param  {object}        writeLookup  The memoized entry writes, from `createEntryWriteLookup`.
+ * @return {object}                     The `writesByLeaf` map of leaf property name to the `positions` and `writes` made to it, and the `writingPositions` of the blocks that write anything.
+ */
+function createMediaWriteIndex (mediaBlocks, writeLookup) {
+  const writesByLeaf = new Map();
+  const writingPositions = [];
+  for (const { position, rule } of mediaBlocks) {
+    const writes = writeLookup.leafWrites(rule);
+    if (writes.length) {
+      writingPositions.push(position);
+    }
+    for (const write of writes) {
+      let leafWrites = writesByLeaf.get(write.leafProperty);
+      if (!leafWrites) {
+        leafWrites = {
+          positions: [],
+          writes: []
+        };
+        writesByLeaf.set(write.leafProperty, leafWrites);
+      }
+      leafWrites.positions.push(position);
+      leafWrites.writes.push(write);
     }
   }
-  return followingWrites;
+  return {
+    writesByLeaf,
+    writingPositions
+  };
+}
+
+/**
+ * Lists the `@media` blocks with a query from an earlier block to a later one,
+ * each with its position relative to the entries between them. The earlier
+ * block comes before every entry, and the later block after every entry.
+ *
+ * @param  {Array}         rules         The AST rule nodes being processed.
+ * @param  {number}        earlierIndex  The index of the earlier `@media` block.
+ * @param  {number}        mediaIndex    The index of the later `@media` block.
+ * @param  {string}        query         The normalized media query of the blocks.
+ * @return {Array<object>}               Each block's `position` among the entries between, and its `rule`.
+ */
+function listRepeatedMediaBlocks (rules, earlierIndex, mediaIndex, query) {
+  const mediaBlocks = [{ position: -1, rule: rules[earlierIndex] }];
+  for (let index = earlierIndex + 1; index < mediaIndex; index++) {
+    if (isMediaWithQuery(rules[index], query)) {
+      mediaBlocks.push({ position: index - earlierIndex - 1, rule: rules[index] });
+    }
+  }
+  mediaBlocks.push({ position: mediaIndex - earlierIndex - 1, rule: rules[mediaIndex] });
+  return mediaBlocks;
+}
+
+/**
+ * Works out how the entries from an earlier `@media` block to a later block
+ * with the same query can be reordered so every block with that query sits
+ * together. Each entry between them either moves above the blocks or below
+ * them, and when one can do neither, the blocks are left apart.
+ *
+ * An entry moved above the blocks passes the blocks before it, while one moved
+ * below them is passed by the blocks after it, so the writes of every block
+ * are indexed once by position, and each entry only reads the range it needs.
+ * The entries kept below the blocks are tracked as the union of the leaf
+ * properties they write, grown as the entries are visited.
+ *
+ * @param  {Array}      rules         The AST rule nodes being processed.
+ * @param  {number}     earlierIndex  The index of the earlier `@media` block.
+ * @param  {number}     mediaIndex    The index of the later `@media` block.
+ * @param  {object}     writeLookup   The memoized entry writes, from `createEntryWriteLookup`.
+ * @return {Array|null}               The entries in their new order, or null when the blocks cannot be brought together.
+ */
+function reorderEntriesAroundRepeatedMedia (rules, earlierIndex, mediaIndex, writeLookup) {
+  const query = normalizeMedia(rules[mediaIndex].media);
+  const entriesBetween = rules.slice(earlierIndex + 1, mediaIndex);
+  const mediaBlocks = listRepeatedMediaBlocks(rules, earlierIndex, mediaIndex, query);
+  const mediaWriteIndex = createMediaWriteIndex(mediaBlocks, writeLookup);
+  const mediaRules = mediaBlocks.map((mediaBlock) => {
+    return mediaBlock.rule;
+  });
+  const entriesBeforeMedia = [];
+  const entriesAfterMedia = [];
+  const propertiesAfterMedia = new Set();
+
+  for (let entryIndex = 0; entryIndex < entriesBetween.length; entryIndex++) {
+    const entry = entriesBetween[entryIndex];
+    if (isMediaWithQuery(entry, query)) {
+      continue;
+    }
+    if (entry.type === 'comment') {
+      entriesAfterMedia.push(entry);
+      continue;
+    }
+
+    // An entry moves above the block when the rules it would pass cannot
+    // change its cascade, and it does not pass an entry that stays behind.
+    // Failing that, it moves below the block when the blocks that follow it,
+    // which are the only blocks that pass it, cannot change its cascade.
+    const entryWrites = writeLookup.writtenProperties(entry);
+    const crossesEntriesAfter = propertySetsOverlap(propertiesAfterMedia, entryWrites);
+    const blocksBefore = { after: -2, before: entryIndex };
+    const blocksAfter = { after: entryIndex, before: Infinity };
+    if (!crossesEntriesAfter && !isContestedByMediaWrites(entry, mediaWriteIndex, blocksBefore, writeLookup)) {
+      entriesBeforeMedia.push(entry);
+    } else if (!isContestedByMediaWrites(entry, mediaWriteIndex, blocksAfter, writeLookup)) {
+      entriesAfterMedia.push(entry);
+      for (const property of entryWrites) {
+        propertiesAfterMedia.add(property);
+      }
+    } else {
+      return null;
+    }
+  }
+  return [...entriesBeforeMedia, ...mediaRules, ...entriesAfterMedia];
 }
 
 /**
@@ -373,60 +545,15 @@ function collectFollowingMediaWrites (entriesBetween, lastMediaRule, query) {
  */
 function hoistRulesAboveRepeatedMedia (rules) {
   const result = [...rules];
+  const writeLookup = createEntryWriteLookup();
   for (let mediaIndex = result.length - 1; mediaIndex >= 0; mediaIndex--) {
     const earlierIndex = findRepeatedMediaIndex(result, mediaIndex);
     if (earlierIndex === -1) {
       continue;
     }
-    const query = normalizeMedia(result[mediaIndex].media);
-    const entriesBetween = result.slice(earlierIndex + 1, mediaIndex);
-    const repeatedMediaRules = entriesBetween.filter((entry) => {
-      return isMediaWithQuery(entry, query);
-    });
-    const mediaRules = [result[earlierIndex], ...repeatedMediaRules, result[mediaIndex]];
-    const entriesBeforeMedia = [];
-    const entriesAfterMedia = [];
-    const followingMediaWrites = collectFollowingMediaWrites(entriesBetween, result[mediaIndex], query);
-    const precedingMediaRules = [mediaRules[0]];
-    let canMerge = true;
-
-    for (const [entryIndex, entry] of entriesBetween.entries()) {
-      if (isMediaWithQuery(entry, query)) {
-        precedingMediaRules.push(entry);
-        continue;
-      }
-      if (entry.type === 'comment') {
-        entriesAfterMedia.push(entry);
-        continue;
-      }
-
-      // An entry moves above the block when the rules it would pass cannot
-      // change its cascade, and it does not pass an entry that stays behind.
-      // Failing that, it moves below the block when the blocks that follow it,
-      // which are the only blocks that pass it, cannot change its cascade.
-      const entryWrites = collectWrittenLeafProperties([entry]);
-      const crossesEntriesAfter = entriesAfterMedia.some((entryAfter) => {
-        return propertySetsOverlap(collectWrittenLeafProperties([entryAfter]), entryWrites);
-      });
-      const precedingWrites = collectStrongestLeafWrites(precedingMediaRules);
-      if (!crossesEntriesAfter && !isContestedByWrites(entry, precedingWrites)) {
-        entriesBeforeMedia.push(entry);
-      } else if (!isContestedByWrites(entry, followingMediaWrites[entryIndex])) {
-        entriesAfterMedia.push(entry);
-      } else {
-        canMerge = false;
-        break;
-      }
-    }
-
-    if (canMerge) {
-      result.splice(
-        earlierIndex,
-        mediaIndex - earlierIndex + 1,
-        ...entriesBeforeMedia,
-        ...mediaRules,
-        ...entriesAfterMedia
-      );
+    const reorderedEntries = reorderEntriesAroundRepeatedMedia(result, earlierIndex, mediaIndex, writeLookup);
+    if (reorderedEntries) {
+      result.splice(earlierIndex, mediaIndex - earlierIndex + 1, ...reorderedEntries);
     }
   }
   return result;

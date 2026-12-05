@@ -23,6 +23,10 @@ import {
  * @return {string}        The value with the operator separator restored.
  */
 function restoreSpaceBeforeMathOperators (value) {
+  // Only a closing parenthesis can be followed by an operator needing a space
+  if (!value.includes(')')) {
+    return value;
+  }
   return replaceOutsideStringsAndUrls(value, (segment) => {
     // Match a closing parenthesis immediately followed by a `+` or `-` operator
     return segment.replace(/\)(?=[+-])/g, ') ');
@@ -90,32 +94,45 @@ function normalizeWhitespaceAndQuotes (value, property) {
 
   // Unescape unicode (skip control characters — they must stay escaped in CSS strings).
   // Only resolve escapes when the charset is unicode-compatible (UTF-8/UTF-16 or default).
-  if (isUnicodeCharset()) {
+  if (value.includes('\\') && isUnicodeCharset()) {
     value = value.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (match, hex) => {
       return resolveUnicodeEscape(hex) ?? match;
     });
   }
-  // Rewrite each quoted string with whichever quotation mark needs fewer escapes
-  value = value.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, requoteString);
+  // Each rewrite below only ever matches text holding one of the characters
+  // it checks for, so a value without them skips that rewrite entirely. An
+  // escape resolved above may have written a quote, so quotes are looked for
+  // only now.
+  const hasQuote = value.includes('"') || value.includes('\'');
+  if (hasQuote) {
+    // Rewrite each quoted string with whichever quotation mark needs fewer escapes
+    value = value.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, requoteString);
 
-  // Remove space between string literals
-  value = value.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s+(?=["'])/g, '$1');
+    // Remove space between string literals
+    value = value.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\s+(?=["'])/g, '$1');
+  }
 
   // Whitespace minification
-  value = value.replace(/\s*!\s*important/i, '!important');
+  if (value.includes('!')) {
+    value = value.replace(/\s*!\s*important/i, '!important');
+  }
   // value = value.replace(/\s*([+*/=])\s*/g, '$1');
   // Strip whitespace around commas
-  value = value.replace(/\s*([,])\s*/g, '$1');
-  // Match quoted strings (to skip them) or parentheses with surrounding whitespace (to strip whitespace)
-  value = value.replace(/("[^"]*"|'[^']*')|\s*([()])\s*/g, (match, quotedString, parenthesis) => {
-    if (quotedString) {
-      return quotedString;
-    }
-    return parenthesis;
-  });
+  if (value.includes(',')) {
+    value = value.replace(/\s*([,])\s*/g, '$1');
+  }
+  if (value.includes('(') || value.includes(')')) {
+    // Match quoted strings (to skip them) or parentheses with surrounding whitespace (to strip whitespace)
+    value = value.replace(/("[^"]*"|'[^']*')|\s*([()])\s*/g, (match, quotedString, parenthesis) => {
+      if (quotedString) {
+        return quotedString;
+      }
+      return parenthesis;
+    });
+  }
 
   // Strip quotes from simple strings (like "Custom", "image.png"), but not for content where quoted strings are semantically distinct
-  if (property !== 'content' && property !== 'font' && property !== 'font-feature-settings' && property !== 'font-variation-settings') {
+  if (hasQuote && property !== 'content' && property !== 'font' && property !== 'font-feature-settings' && property !== 'font-variation-settings') {
     // Match a boundary (start, whitespace, comma, open-paren), then a quoted simple value (alphanumeric, dots, slashes, hyphens), then a boundary lookahead
     value = value.replace(/(^|\s|,|\()("|')([a-zA-Z0-9_./-]+)\2(?=\s|,|$|\)|!)/g, (match, before, quote, inner) => {
       // Keep quotes around CSS generic font-family keywords — unquoted they mean something different

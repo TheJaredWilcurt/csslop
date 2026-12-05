@@ -8,7 +8,11 @@ import {
   PARTIAL_MERGE_SHORTHANDS
 } from '../../declarations/merge.js';
 import { minifyValue } from '../../value/minify.js';
-import { canShareSelectorList } from '../selectors.js';
+import {
+  canShareDescribedSelectorLists,
+  canShareSelectorList,
+  describeSelectorListVendors
+} from '../selectors.js';
 
 import {
   collectWrittenLeafProperties,
@@ -914,11 +918,17 @@ function foldIntoRestatingRule (result, rule, foldIndex) {
     return false;
   }
   const restated = mergeRuleIntoPredecessor(result[stopIndex], rule);
-  if (restated?.length !== 1) {
+  if (!restated) {
     return false;
   }
   result[stopIndex] = restated[0];
   recordNestableRule(foldIndex, restated[0], stopIndex);
+  if (restated[1]) {
+    // The remainder keeps the place the rule held, after every rule already merged
+    result.push(restated[1]);
+    foldIndex.splitRemainders.add(restated[1]);
+    recordFoldEntry(foldIndex, restated[1], result.length - 1);
+  }
   return true;
 }
 
@@ -1047,7 +1057,8 @@ function gatherRuleMergeFacts (rule, context) {
     selectorLengths: rule.selectors.map((selector) => {
       return selector.length;
     }),
-    selectorSize: calculateSelectorSize(rule)
+    selectorSize: calculateSelectorSize(rule),
+    selectorVendors: describeSelectorListVendors(rule.selectors)
   };
 }
 
@@ -1262,6 +1273,23 @@ function declaresEveryProperty (propertyIds, facts) {
 }
 
 /**
+ * Reports whether the selectors of two rules described by their merge facts
+ * can be combined into a single selector list.
+ *
+ * @param  {object}  firstFacts   The merge facts of the first rule.
+ * @param  {object}  secondFacts  The merge facts of the second rule.
+ * @return {boolean}              True when the selectors can share one list.
+ */
+function canShareFactsSelectorLists (firstFacts, secondFacts) {
+  return canShareDescribedSelectorLists(
+    firstFacts.selectors,
+    firstFacts.selectorVendors,
+    secondFacts.selectors,
+    secondFacts.selectorVendors
+  );
+}
+
+/**
  * Walks forward from a start index, growing the run one rule at a time, and
  * measures the merge `mergeCommonProperties` would build for each run, so only
  * the runs that would merge are ever built. The walk stops at the first rule
@@ -1312,7 +1340,7 @@ function findMergingRunEnds (runFacts, start, context) {
   let end = start + 1;
   while (end < runFacts.length) {
     const facts = runFacts[end];
-    if (facts.preventsMerge || !canShareSelectorList(firstFacts.selectors, facts.selectors)) {
+    if (facts.preventsMerge || !canShareFactsSelectorLists(firstFacts, facts)) {
       break;
     }
     const declaredIds = getDeclaredIds(facts);

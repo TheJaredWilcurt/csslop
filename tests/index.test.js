@@ -89,9 +89,6 @@ function runAllTests (allTests) {
         });
       }
       if (actual !== rerun) {
-        if (folders.idempotency.fail === 0) {
-          fail++;
-        }
         folders.idempotency.fail++;
         console.log({
           id: '/copiedTests/' + folder + '/' + testNumber,

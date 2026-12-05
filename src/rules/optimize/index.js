@@ -18,6 +18,7 @@ import {
 import { removeEmptyRules } from './empty-rules.js';
 import { expandPureNestedRules } from './expand-nesting.js';
 import {
+  clearViableParentCandidateCache,
   factorCommonParents,
   factorSelectorBranches
 } from './factor-parents.js';
@@ -36,7 +37,8 @@ import {
 } from './merge-selectors.js';
 import {
   clearCandidateParentSelectorCache,
-  nestFlatRules
+  nestFlatRules,
+  placeNestedRulesInList
 } from './nest-rules.js';
 import {
   removeFullyOverriddenSelectors,
@@ -66,8 +68,8 @@ const optimizedRuleListsByContent = new Map();
 
 /**
  * Discards every memoized specificity, normalized selector, set of candidate
- * parent selectors, list of nesting parents, selector key, and optimized list
- * of nested entries. The minifier calls
+ * parent selectors, list of nesting parents, list of viable factoring parents,
+ * selector key, and optimized list of nested entries. The minifier calls
  * this around each stylesheet, so the caches do not outlive the pass that
  * filled them.
  */
@@ -76,6 +78,7 @@ function clearOptimizationCaches () {
   clearNormalizedSelectorCache();
   clearCandidateParentSelectorCache();
   clearNestingParentCache();
+  clearViableParentCandidateCache();
   clearSelectorKeyCache();
   optimizedRuleListsByContent.clear();
 }
@@ -299,6 +302,11 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
+      return mergeMediaRules(rules, mergeSelectorRules);
+    }
+  },
+  {
+    run: function (rules) {
       return mergeByDeclarations(rules);
     },
     runWithCheckpoint: mergeByDeclarationsWithCheckpoint
@@ -368,6 +376,11 @@ const OPTIMIZATION_PASSES = [
     run: function (rules) {
       rules.forEach(factorSelectorBranches);
       return mergeIdenticalNestedRules(rules);
+    }
+  },
+  {
+    run: function (rules) {
+      return placeNestedRulesInList(rules);
     }
   }
 ];

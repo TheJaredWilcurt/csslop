@@ -1,4 +1,4 @@
-/* eslint-disable import-x/no-extraneous-dependencies */
+/* eslint-disable import-x/no-extraneous-dependencies,import-x/no-unused-modules */
 
 /**
  * @file Vite config.
