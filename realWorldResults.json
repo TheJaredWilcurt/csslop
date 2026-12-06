@@ -1,9 +1,9 @@
 {
   "totals": {
     "inputSize": 43637462,
-    "outputSize": 31794194,
-    "duration": 28812,
-    "durationHuman": "28.8s",
+    "outputSize": 31762112,
+    "duration": 33975,
+    "durationHuman": "33.9s",
     "percent": "73%"
   },
   "libraries": [
@@ -18,7 +18,7 @@
     {
       "name": "3D transforms",
       "version": "v0.0.0",
-      "duration": 25,
+      "duration": 28,
       "inputSize": 13747,
       "outputSize": 9004,
       "percent": 65
@@ -34,7 +34,7 @@
     {
       "name": "98",
       "version": "v0.1.18",
-      "duration": 35,
+      "duration": 38,
       "inputSize": 23150,
       "outputSize": 17499,
       "percent": 76
@@ -42,7 +42,7 @@
     {
       "name": "Academicons",
       "version": "v1.9.6",
-      "duration": 9,
+      "duration": 10,
       "inputSize": 9256,
       "outputSize": 6613,
       "percent": 71
@@ -50,23 +50,23 @@
     {
       "name": "AdminLTE",
       "version": "v4.0.0",
-      "duration": 541,
+      "duration": 563,
       "inputSize": 409926,
-      "outputSize": 284352,
+      "outputSize": 284300,
       "percent": 69
     },
     {
       "name": "AdminHub",
       "version": "v1.0.0",
-      "duration": 11,
+      "duration": 10,
       "inputSize": 10922,
-      "outputSize": 6760,
+      "outputSize": 6747,
       "percent": 62
     },
     {
       "name": "AMOLED-cord",
       "version": "v5.0.11",
-      "duration": 12,
+      "duration": 14,
       "inputSize": 29321,
       "outputSize": 19484,
       "percent": 66
@@ -106,7 +106,7 @@
     {
       "name": "Awesome Bootstrap Checkbox",
       "version": "v0.3.7",
-      "duration": 6,
+      "duration": 7,
       "inputSize": 9073,
       "outputSize": 5311,
       "percent": 59
@@ -114,7 +114,7 @@
     {
       "name": "Balloon",
       "version": "v1.0.0",
-      "duration": 6,
+      "duration": 5,
       "inputSize": 7577,
       "outputSize": 5456,
       "percent": 72
@@ -122,7 +122,7 @@
     {
       "name": "Basscss",
       "version": "v8.1.0",
-      "duration": 10,
+      "duration": 13,
       "inputSize": 47232,
       "outputSize": 12524,
       "percent": 27
@@ -130,15 +130,15 @@
     {
       "name": "Beer CSS",
       "version": "v4.0.21",
-      "duration": 87,
+      "duration": 125,
       "inputSize": 107060,
-      "outputSize": 83308,
+      "outputSize": 83156,
       "percent": 78
     },
     {
       "name": "Blooger_Website",
       "version": "v0.0.0",
-      "duration": 9,
+      "duration": 11,
       "inputSize": 10587,
       "outputSize": 5732,
       "percent": 54
@@ -146,15 +146,15 @@
     {
       "name": "Blue-Topaz Obsidian",
       "version": "v6.0.0",
-      "duration": 1149,
+      "duration": 2053,
       "inputSize": 3204106,
-      "outputSize": 2808206,
+      "outputSize": 2807074,
       "percent": 88
     },
     {
       "name": "Blueprint",
       "version": "v0.9.1",
-      "duration": 12,
+      "duration": 11,
       "inputSize": 11834,
       "outputSize": 10089,
       "percent": 85
@@ -164,69 +164,69 @@
       "version": "v1.1.2",
       "duration": 3,
       "inputSize": 5533,
-      "outputSize": 2523,
-      "percent": 46
+      "outputSize": 2503,
+      "percent": 45
     },
     {
       "name": "Bojler",
       "version": "v3.2.1",
       "duration": 7,
       "inputSize": 21368,
-      "outputSize": 7268,
+      "outputSize": 7235,
       "percent": 34
     },
     {
       "name": "Bootplus",
       "version": "v1.0.5",
-      "duration": 74,
+      "duration": 87,
       "inputSize": 147117,
-      "outputSize": 70013,
-      "percent": 48
+      "outputSize": 69658,
+      "percent": 47
     },
     {
       "name": "Bootstrap 4",
       "version": "v4.6.2",
-      "duration": 158,
+      "duration": 164,
       "inputSize": 200387,
-      "outputSize": 137934,
+      "outputSize": 137690,
       "percent": 69
     },
     {
       "name": "Bootstrap 5",
       "version": "v5.3.8",
-      "duration": 171,
+      "duration": 184,
       "inputSize": 280308,
-      "outputSize": 210588,
+      "outputSize": 210585,
       "percent": 75
     },
     {
       "name": "Bttn",
       "version": "v0.2.4",
-      "duration": 26,
+      "duration": 23,
       "inputSize": 42334,
-      "outputSize": 23137,
-      "percent": 55
+      "outputSize": 23044,
+      "percent": 54
     },
     {
       "name": "Bulma",
       "version": "v1.0.4",
-      "duration": 495,
+      "duration": 531,
       "inputSize": 763916,
-      "outputSize": 602682,
+      "outputSize": 602589,
       "percent": 79
     },
     {
       "name": "Carbon",
       "version": "v1.107.0",
-      "duration": 1061,
+      "duration": 1235,
       "inputSize": 957320,
-      "outputSize": 681098,
+      "outputSize": 675732,
       "percent": 71
     },
     {
       "name": "Cardinal",
       "version": "v3.7.0",
-      "duration": 64,
+      "duration": 66,
       "inputSize": 160807,
       "outputSize": 67159,
       "percent": 42
@@ -234,9 +234,9 @@
     {
       "name": "Checka11y",
       "version": "v2.5.0",
-      "duration": 41,
+      "duration": 46,
       "inputSize": 84059,
-      "outputSize": 45732,
+      "outputSize": 45718,
       "percent": 54
     },
     {
@@ -244,31 +244,31 @@
       "version": "v0.9.2",
       "duration": 12,
       "inputSize": 24284,
-      "outputSize": 15317,
+      "outputSize": 15287,
       "percent": 63
     },
     {
       "name": "Cirrus",
       "version": "v0.8.0",
-      "duration": 644,
+      "duration": 2193,
       "inputSize": 944537,
-      "outputSize": 507492,
+      "outputSize": 507186,
       "percent": 54
     },
     {
       "name": "Classless",
       "version": "v1.0.0",
-      "duration": 14,
+      "duration": 17,
       "inputSize": 23296,
-      "outputSize": 16888,
+      "outputSize": 16763,
       "percent": 72
     },
     {
       "name": "CleanSlate",
       "version": "v0.10.1",
-      "duration": 10,
+      "duration": 11,
       "inputSize": 20469,
-      "outputSize": 7151,
+      "outputSize": 7232,
       "percent": 35
     },
     {
@@ -282,7 +282,7 @@
     {
       "name": "CodeFrame",
       "version": "v4.0.9",
-      "duration": 103,
+      "duration": 108,
       "inputSize": 233717,
       "outputSize": 175904,
       "percent": 75
@@ -290,15 +290,15 @@
     {
       "name": "Colofilter",
       "version": "v0.0.0",
-      "duration": 3,
+      "duration": 4,
       "inputSize": 7119,
-      "outputSize": 4256,
+      "outputSize": 4238,
       "percent": 60
     },
     {
       "name": "Concise",
       "version": "v4.0.1",
-      "duration": 13,
+      "duration": 14,
       "inputSize": 17050,
       "outputSize": 11152,
       "percent": 65
@@ -324,15 +324,15 @@
       "version": "v0.0.0",
       "duration": 8,
       "inputSize": 23574,
-      "outputSize": 19080,
+      "outputSize": 19065,
       "percent": 81
     },
     {
       "name": "CSS Diner",
       "version": "v0.0.0",
-      "duration": 16,
+      "duration": 21,
       "inputSize": 22330,
-      "outputSize": 14568,
+      "outputSize": 14547,
       "percent": 65
     },
     {
@@ -354,15 +354,15 @@
     {
       "name": "CSS Spinners",
       "version": "v2.2.0",
-      "duration": 20,
+      "duration": 21,
       "inputSize": 143659,
-      "outputSize": 51286,
-      "percent": 36
+      "outputSize": 50921,
+      "percent": 35
     },
     {
       "name": "CSS3 Buttons",
       "version": "v0.0.0",
-      "duration": 15,
+      "duration": 17,
       "inputSize": 33239,
       "outputSize": 12839,
       "percent": 39
@@ -370,7 +370,7 @@
     {
       "name": "CSSCO",
       "version": "v1.1.0",
-      "duration": 3,
+      "duration": 2,
       "inputSize": 8075,
       "outputSize": 3022,
       "percent": 37
@@ -378,15 +378,15 @@
     {
       "name": "cssicon",
       "version": "v1.0.0",
-      "duration": 161,
+      "duration": 178,
       "inputSize": 293404,
-      "outputSize": 176318,
+      "outputSize": 176288,
       "percent": 60
     },
     {
       "name": "CSS Plot",
       "version": "v0.0.0",
-      "duration": 15,
+      "duration": 18,
       "inputSize": 28706,
       "outputSize": 12815,
       "percent": 45
@@ -394,7 +394,7 @@
     {
       "name": "CSS Zen Garden #215",
       "version": "v0.0.0",
-      "duration": 12,
+      "duration": 14,
       "inputSize": 68690,
       "outputSize": 58866,
       "percent": 86
@@ -402,15 +402,15 @@
     {
       "name": "Cutestrap1",
       "version": "v1.3.1",
-      "duration": 13,
+      "duration": 15,
       "inputSize": 53970,
-      "outputSize": 6971,
+      "outputSize": 6936,
       "percent": 13
     },
     {
       "name": "Cutestrap2",
       "version": "v2.0.0",
-      "duration": 11,
+      "duration": 12,
       "inputSize": 21440,
       "outputSize": 10349,
       "percent": 48
@@ -420,40 +420,40 @@
       "version": "v4.0.1",
       "duration": 3,
       "inputSize": 6132,
-      "outputSize": 2088,
+      "outputSize": 2082,
       "percent": 34
     },
     {
       "name": "Devices",
       "version": "v0.2.0",
-      "duration": 24,
+      "duration": 25,
       "inputSize": 59294,
-      "outputSize": 36546,
+      "outputSize": 36645,
       "percent": 62
     },
     {
       "name": "Doxygen Awesome",
       "version": "v2.4.2",
-      "duration": 80,
+      "duration": 85,
       "inputSize": 78045,
-      "outputSize": 54831,
+      "outputSize": 54789,
       "percent": 70
     },
     {
       "name": "Effeckt",
       "version": "v0.5.0",
-      "duration": 36,
+      "duration": 39,
       "inputSize": 149789,
-      "outputSize": 69233,
+      "outputSize": 68908,
       "percent": 46
     },
     {
       "name": "ElegantFin",
       "version": "v25.12.31",
-      "duration": 67,
+      "duration": 71,
       "inputSize": 96797,
-      "outputSize": 65499,
-      "percent": 68
+      "outputSize": 65249,
+      "percent": 67
     },
     {
       "name": "Enferno",
@@ -466,7 +466,7 @@
     {
       "name": "Evil",
       "version": "v0.0.0",
-      "duration": 0,
+      "duration": 1,
       "inputSize": 3543,
       "outputSize": 622,
       "percent": 18
@@ -474,7 +474,7 @@
     {
       "name": "Facebook Buttons",
       "version": "v1.0.0",
-      "duration": 3,
+      "duration": 6,
       "inputSize": 6656,
       "outputSize": 2720,
       "percent": 41
@@ -482,15 +482,15 @@
     {
       "name": "FF-Ultima",
       "version": "v4.3.0",
-      "duration": 30,
+      "duration": 34,
       "inputSize": 58457,
-      "outputSize": 37513,
+      "outputSize": 37459,
       "percent": 64
     },
     {
       "name": "Fileicon",
       "version": "v0.1.1",
-      "duration": 1,
+      "duration": 2,
       "inputSize": 2690,
       "outputSize": 2029,
       "percent": 75
@@ -498,15 +498,15 @@
     {
       "name": "Finimalism",
       "version": "v12.0.0",
-      "duration": 123,
+      "duration": 136,
       "inputSize": 188947,
-      "outputSize": 132472,
+      "outputSize": 131455,
       "percent": 70
     },
     {
       "name": "Firefox-ONE",
       "version": "v3.7.0",
-      "duration": 7,
+      "duration": 8,
       "inputSize": 7761,
       "outputSize": 5536,
       "percent": 71
@@ -514,23 +514,23 @@
     {
       "name": "Firefox-UWP-Style",
       "version": "v0.0.0",
-      "duration": 27,
+      "duration": 29,
       "inputSize": 48515,
-      "outputSize": 35830,
+      "outputSize": 35813,
       "percent": 74
     },
     {
       "name": "Flakes",
       "version": "v1.0.1",
-      "duration": 291,
+      "duration": 299,
       "inputSize": 243978,
-      "outputSize": 130065,
+      "outputSize": 130063,
       "percent": 53
     },
     {
       "name": "Flex Layout Attribute",
       "version": "v1.0.3",
-      "duration": 4,
+      "duration": 5,
       "inputSize": 11006,
       "outputSize": 5864,
       "percent": 53
@@ -538,7 +538,7 @@
     {
       "name": "FluentBird",
       "version": "v1.1.2",
-      "duration": 19,
+      "duration": 20,
       "inputSize": 30985,
       "outputSize": 18013,
       "percent": 58
@@ -546,15 +546,15 @@
     {
       "name": "Fomantic UI",
       "version": "v2.9.4",
-      "duration": 2700,
+      "duration": 3007,
       "inputSize": 2033757,
-      "outputSize": 1557447,
-      "percent": 77
+      "outputSize": 1554789,
+      "percent": 76
     },
     {
       "name": "Font Awesome",
       "version": "v7.2.0",
-      "duration": 80,
+      "duration": 91,
       "inputSize": 112042,
       "outputSize": 74946,
       "percent": 67
@@ -562,31 +562,31 @@
     {
       "name": "Foundation",
       "version": "v6.9.0",
-      "duration": 113,
+      "duration": 122,
       "inputSize": 161298,
-      "outputSize": 102387,
+      "outputSize": 102352,
       "percent": 63
     },
     {
       "name": "Freebies",
       "version": "v0.0.0",
-      "duration": 6,
+      "duration": 8,
       "inputSize": 25163,
-      "outputSize": 11676,
+      "outputSize": 11643,
       "percent": 46
     },
     {
       "name": "Furatto",
       "version": "v3.1.1",
-      "duration": 33,
+      "duration": 36,
       "inputSize": 96841,
-      "outputSize": 43476,
+      "outputSize": 43465,
       "percent": 45
     },
     {
       "name": "Gallery",
       "version": "v1.0.2",
-      "duration": 3,
+      "duration": 5,
       "inputSize": 12006,
       "outputSize": 3352,
       "percent": 28
@@ -594,23 +594,23 @@
     {
       "name": "GitHub-Dark",
       "version": "v6.3.0",
-      "duration": 205,
+      "duration": 221,
       "inputSize": 670539,
-      "outputSize": 164740,
+      "outputSize": 164347,
       "percent": 25
     },
     {
       "name": "GitHub-Markdown",
       "version": "v5.9.0",
-      "duration": 20,
+      "duration": 23,
       "inputSize": 31067,
-      "outputSize": 19444,
+      "outputSize": 19463,
       "percent": 63
     },
     {
       "name": "GitHub-Windows",
       "version": "v0.6.0",
-      "duration": 15,
+      "duration": 16,
       "inputSize": 30578,
       "outputSize": 24249,
       "percent": 79
@@ -620,13 +620,13 @@
       "version": "v0.0.0",
       "duration": 9,
       "inputSize": 17107,
-      "outputSize": 10861,
-      "percent": 63
+      "outputSize": 10865,
+      "percent": 64
     },
     {
       "name": "google-type",
       "version": "v0.0.0",
-      "duration": 40,
+      "duration": 43,
       "inputSize": 52213,
       "outputSize": 29876,
       "percent": 57
@@ -634,7 +634,7 @@
     {
       "name": "Gridism",
       "version": "v0.2.2",
-      "duration": 1,
+      "duration": 2,
       "inputSize": 3475,
       "outputSize": 1495,
       "percent": 43
@@ -650,15 +650,15 @@
     {
       "name": "Gumby",
       "version": "v2.6.4",
-      "duration": 136,
+      "duration": 152,
       "inputSize": 167127,
-      "outputSize": 108307,
+      "outputSize": 108195,
       "percent": 65
     },
     {
       "name": "Gutenberg",
       "version": "v0.7.0",
-      "duration": 5,
+      "duration": 7,
       "inputSize": 10139,
       "outputSize": 4522,
       "percent": 45
@@ -666,15 +666,15 @@
     {
       "name": "Halfmoon",
       "version": "v2.0.2",
-      "duration": 229,
+      "duration": 264,
       "inputSize": 462723,
-      "outputSize": 343619,
+      "outputSize": 343616,
       "percent": 74
     },
     {
       "name": "HalfStyle",
       "version": "v2.0.2",
-      "duration": 2,
+      "duration": 5,
       "inputSize": 7473,
       "outputSize": 2714,
       "percent": 36
@@ -698,10 +698,10 @@
     {
       "name": "Hover Buttons",
       "version": "v0.15.0",
-      "duration": 21,
+      "duration": 23,
       "inputSize": 52953,
-      "outputSize": 30989,
-      "percent": 59
+      "outputSize": 32318,
+      "percent": 61
     },
     {
       "name": "HTML Sheets of Paper",
@@ -714,9 +714,9 @@
     {
       "name": "Hugo Universal Theme",
       "version": "v1.4.1",
-      "duration": 58,
+      "duration": 67,
       "inputSize": 77539,
-      "outputSize": 45773,
+      "outputSize": 45714,
       "percent": 59
     },
     {
@@ -730,7 +730,7 @@
     {
       "name": "Instagram.css",
       "version": "v0.1.4",
-      "duration": 5,
+      "duration": 6,
       "inputSize": 15056,
       "outputSize": 6961,
       "percent": 46
@@ -738,15 +738,15 @@
     {
       "name": "Jupyter Themes",
       "version": "v0.20.0",
-      "duration": 60,
+      "duration": 66,
       "inputSize": 72719,
-      "outputSize": 49837,
-      "percent": 69
+      "outputSize": 49245,
+      "percent": 68
     },
     {
       "name": "Justified",
       "version": "v0.0.0",
-      "duration": 1,
+      "duration": 0,
       "inputSize": 196,
       "outputSize": 144,
       "percent": 73
@@ -754,7 +754,7 @@
     {
       "name": "Kickoff",
       "version": "v8.0.0",
-      "duration": 33,
+      "duration": 41,
       "inputSize": 255488,
       "outputSize": 41840,
       "percent": 16
@@ -762,7 +762,7 @@
     {
       "name": "KNACSS",
       "version": "v8.2.0",
-      "duration": 14,
+      "duration": 17,
       "inputSize": 31390,
       "outputSize": 22692,
       "percent": 72
@@ -770,7 +770,7 @@
     {
       "name": "Less Framework",
       "version": "v0.0.0",
-      "duration": 2,
+      "duration": 3,
       "inputSize": 3648,
       "outputSize": 1376,
       "percent": 38
@@ -778,7 +778,7 @@
     {
       "name": "Linktree",
       "version": "v0.0.0",
-      "duration": 9,
+      "duration": 10,
       "inputSize": 45800,
       "outputSize": 20400,
       "percent": 45
@@ -786,7 +786,7 @@
     {
       "name": "littlebox",
       "version": "v0.0.4",
-      "duration": 41,
+      "duration": 44,
       "inputSize": 130429,
       "outputSize": 71275,
       "percent": 55
@@ -794,15 +794,15 @@
     {
       "name": "Load Awesome",
       "version": "v1.1.0",
-      "duration": 49,
+      "duration": 52,
       "inputSize": 190180,
-      "outputSize": 78319,
+      "outputSize": 78521,
       "percent": 41
     },
     {
       "name": "Loaders",
       "version": "v0.1.2",
-      "duration": 15,
+      "duration": 16,
       "inputSize": 56509,
       "outputSize": 20945,
       "percent": 37
@@ -810,17 +810,17 @@
     {
       "name": "Luxbar",
       "version": "v0.3.0",
-      "duration": 3,
+      "duration": 4,
       "inputSize": 8259,
-      "outputSize": 4395,
+      "outputSize": 4351,
       "percent": 53
     },
     {
       "name": "Lynx",
       "version": "v1.4.0",
-      "duration": 21,
+      "duration": 25,
       "inputSize": 33290,
-      "outputSize": 21278,
+      "outputSize": 21287,
       "percent": 64
     },
     {
@@ -828,21 +828,21 @@
       "version": "v0.0.0",
       "duration": 2,
       "inputSize": 3693,
-      "outputSize": 2170,
+      "outputSize": 2167,
       "percent": 59
     },
     {
       "name": "Material for Bootstrap",
       "version": "v4.1.1",
-      "duration": 202,
+      "duration": 208,
       "inputSize": 311662,
-      "outputSize": 209755,
+      "outputSize": 208308,
       "percent": 67
     },
     {
       "name": "medium.css",
       "version": "v1.0.2",
-      "duration": 3,
+      "duration": 5,
       "inputSize": 5403,
       "outputSize": 3714,
       "percent": 69
@@ -850,7 +850,7 @@
     {
       "name": "Meyer",
       "version": "v2.0.0",
-      "duration": 1,
+      "duration": 2,
       "inputSize": 1107,
       "outputSize": 746,
       "percent": 67
@@ -858,15 +858,15 @@
     {
       "name": "Microsoft Metro Buttons",
       "version": "v1.2.0",
-      "duration": 8,
+      "duration": 10,
       "inputSize": 20474,
-      "outputSize": 9865,
+      "outputSize": 9864,
       "percent": 48
     },
     {
       "name": "Microtip",
       "version": "v0.2.2",
-      "duration": 4,
+      "duration": 3,
       "inputSize": 8537,
       "outputSize": 4267,
       "percent": 50
@@ -876,7 +876,7 @@
       "version": "v3.0.1",
       "duration": 37,
       "inputSize": 55940,
-      "outputSize": 42241,
+      "outputSize": 42239,
       "percent": 76
     },
     {
@@ -890,15 +890,15 @@
     {
       "name": "Missing",
       "version": "v1.3.0",
-      "duration": 47,
+      "duration": 53,
       "inputSize": 76016,
-      "outputSize": 59873,
+      "outputSize": 59864,
       "percent": 79
     },
     {
       "name": "Mobi",
       "version": "v3.1.1",
-      "duration": 8,
+      "duration": 7,
       "inputSize": 13762,
       "outputSize": 8723,
       "percent": 63
@@ -906,7 +906,7 @@
     {
       "name": "Mocka",
       "version": "v1.0.1",
-      "duration": 1,
+      "duration": 2,
       "inputSize": 2797,
       "outputSize": 1438,
       "percent": 51
@@ -914,7 +914,7 @@
     {
       "name": "Modern CSS Resets",
       "version": "v1.4.0",
-      "duration": 1,
+      "duration": 0,
       "inputSize": 1222,
       "outputSize": 610,
       "percent": 50
@@ -932,7 +932,7 @@
       "version": "v1.17.3",
       "duration": 8,
       "inputSize": 10267,
-      "outputSize": 7710,
+      "outputSize": 7687,
       "percent": 75
     },
     {
@@ -940,13 +940,13 @@
       "version": "v1.0.0",
       "duration": 8,
       "inputSize": 17759,
-      "outputSize": 11587,
+      "outputSize": 11565,
       "percent": 65
     },
     {
       "name": "Natural Selection",
       "version": "v0.0.0",
-      "duration": 0,
+      "duration": 1,
       "inputSize": 6505,
       "outputSize": 0,
       "percent": 0
@@ -954,7 +954,7 @@
     {
       "name": "NES.css",
       "version": "v2.3.0",
-      "duration": 99,
+      "duration": 119,
       "inputSize": 308246,
       "outputSize": 269704,
       "percent": 87
@@ -978,7 +978,7 @@
     {
       "name": "Obnoxious",
       "version": "v3.5.2",
-      "duration": 4,
+      "duration": 5,
       "inputSize": 19795,
       "outputSize": 13665,
       "percent": 69
@@ -986,7 +986,7 @@
     {
       "name": "Obsidian Colored Sidebar",
       "version": "v2.0.0",
-      "duration": 8,
+      "duration": 7,
       "inputSize": 17815,
       "outputSize": 11614,
       "percent": 65
@@ -994,10 +994,10 @@
     {
       "name": "Obsidian Modular CSS Layout",
       "version": "v0.10.0",
-      "duration": 12,
+      "duration": 14,
       "inputSize": 43210,
-      "outputSize": 16215,
-      "percent": 38
+      "outputSize": 16168,
+      "percent": 37
     },
     {
       "name": "Obsidian Notebook Themes",
@@ -1018,7 +1018,7 @@
     {
       "name": "Orbit",
       "version": "v1.4.11",
-      "duration": 85,
+      "duration": 93,
       "inputSize": 155954,
       "outputSize": 130462,
       "percent": 84
@@ -1026,9 +1026,9 @@
     {
       "name": "OrgCSS",
       "version": "v9.2.3",
-      "duration": 13,
+      "duration": 14,
       "inputSize": 50032,
-      "outputSize": 23669,
+      "outputSize": 23580,
       "percent": 47
     },
     {
@@ -1042,7 +1042,7 @@
     {
       "name": "PatternBolt",
       "version": "v0.0.0",
-      "duration": 36,
+      "duration": 41,
       "inputSize": 552577,
       "outputSize": 244186,
       "percent": 44
@@ -1050,15 +1050,15 @@
     {
       "name": "PatternFly",
       "version": "v6.5.2",
-      "duration": 1244,
+      "duration": 1386,
       "inputSize": 1976773,
-      "outputSize": 1721353,
+      "outputSize": 1720048,
       "percent": 87
     },
     {
       "name": "Pesticide",
       "version": "v1.3.0",
-      "duration": 12,
+      "duration": 11,
       "inputSize": 20080,
       "outputSize": 5033,
       "percent": 25
@@ -1066,15 +1066,15 @@
     {
       "name": "Phonon",
       "version": "v1.5.1",
-      "duration": 172,
+      "duration": 188,
       "inputSize": 159849,
-      "outputSize": 112402,
+      "outputSize": 112122,
       "percent": 70
     },
     {
       "name": "Photon",
       "version": "v0.1.2",
-      "duration": 20,
+      "duration": 21,
       "inputSize": 32662,
       "outputSize": 19852,
       "percent": 61
@@ -1084,21 +1084,21 @@
       "version": "v7.1.0",
       "duration": 33,
       "inputSize": 58813,
-      "outputSize": 36052,
+      "outputSize": 35989,
       "percent": 61
     },
     {
       "name": "Pico",
       "version": "v2.1.1",
-      "duration": 62,
+      "duration": 93,
       "inputSize": 97069,
-      "outputSize": 76327,
+      "outputSize": 76329,
       "percent": 79
     },
     {
       "name": "Pills",
       "version": "v1.0.1",
-      "duration": 3,
+      "duration": 4,
       "inputSize": 6107,
       "outputSize": 4311,
       "percent": 71
@@ -1114,7 +1114,7 @@
     {
       "name": "Preboot",
       "version": "v2.0.0",
-      "duration": 11,
+      "duration": 10,
       "inputSize": 17006,
       "outputSize": 7034,
       "percent": 41
@@ -1122,18 +1122,18 @@
     {
       "name": "Pretty Checkbox",
       "version": "v3.0.3",
-      "duration": 9,
+      "duration": 12,
       "inputSize": 22629,
-      "outputSize": 13980,
+      "outputSize": 13939,
       "percent": 62
     },
     {
       "name": "Progress Tracker",
       "version": "v3.0.0",
-      "duration": 4,
+      "duration": 5,
       "inputSize": 9293,
-      "outputSize": 6204,
-      "percent": 67
+      "outputSize": 6161,
+      "percent": 66
     },
     {
       "name": "ProtonMail Themes",
@@ -1146,9 +1146,9 @@
     {
       "name": "ProxMorph",
       "version": "v2.7.3",
-      "duration": 37,
+      "duration": 35,
       "inputSize": 117568,
-      "outputSize": 56480,
+      "outputSize": 55907,
       "percent": 48
     },
     {
@@ -1156,13 +1156,13 @@
       "version": "v3.0.0",
       "duration": 11,
       "inputSize": 26207,
-      "outputSize": 13168,
-      "percent": 50
+      "outputSize": 12614,
+      "percent": 48
     },
     {
       "name": "Pygments Fruity",
       "version": "v1.0.0",
-      "duration": 1,
+      "duration": 2,
       "inputSize": 5098,
       "outputSize": 1156,
       "percent": 23
@@ -1170,15 +1170,15 @@
     {
       "name": "Ratchet",
       "version": "v2.0.2",
-      "duration": 15,
+      "duration": 16,
       "inputSize": 24863,
-      "outputSize": 16252,
+      "outputSize": 16253,
       "percent": 65
     },
     {
       "name": "Remedy Quotes",
       "version": "v0.1.0",
-      "duration": 7,
+      "duration": 9,
       "inputSize": 21954,
       "outputSize": 6069,
       "percent": 28
@@ -1210,23 +1210,23 @@
     {
       "name": "Responsive 4",
       "version": "v4.1.4",
-      "duration": 59,
+      "duration": 67,
       "inputSize": 70886,
-      "outputSize": 44691,
+      "outputSize": 44570,
       "percent": 63
     },
     {
       "name": "Responsive 5",
       "version": "v5.0.0",
-      "duration": 49,
+      "duration": 56,
       "inputSize": 63129,
-      "outputSize": 40218,
+      "outputSize": 40096,
       "percent": 64
     },
     {
       "name": "Ress",
       "version": "v5.0.2",
-      "duration": 4,
+      "duration": 3,
       "inputSize": 6769,
       "outputSize": 2181,
       "percent": 32
@@ -1234,9 +1234,9 @@
     {
       "name": "Ripple UI",
       "version": "v1.12.1",
-      "duration": 3845,
+      "duration": 4224,
       "inputSize": 4740747,
-      "outputSize": 3611496,
+      "outputSize": 3611495,
       "percent": 76
     },
     {
@@ -1258,9 +1258,9 @@
     {
       "name": "SAPC-APCA",
       "version": "v0.0.0",
-      "duration": 193,
+      "duration": 216,
       "inputSize": 137080,
-      "outputSize": 79229,
+      "outputSize": 79208,
       "percent": 58
     },
     {
@@ -1282,23 +1282,23 @@
     {
       "name": "Semantic UI",
       "version": "v2.5.0",
-      "duration": 938,
+      "duration": 982,
       "inputSize": 752082,
-      "outputSize": 479485,
+      "outputSize": 478805,
       "percent": 64
     },
     {
       "name": "Shards",
       "version": "v3.0.0",
-      "duration": 92,
+      "duration": 95,
       "inputSize": 113246,
-      "outputSize": 81580,
-      "percent": 72
+      "outputSize": 79849,
+      "percent": 71
     },
     {
       "name": "Shina Fox",
       "version": "v0.1.0",
-      "duration": 23,
+      "duration": 25,
       "inputSize": 30871,
       "outputSize": 19009,
       "percent": 62
@@ -1306,15 +1306,15 @@
     {
       "name": "Sierra",
       "version": "v3.5.0",
-      "duration": 28,
+      "duration": 38,
       "inputSize": 51645,
-      "outputSize": 25629,
+      "outputSize": 25611,
       "percent": 50
     },
     {
       "name": "Simple Grid",
       "version": "v0.0.0",
-      "duration": 2,
+      "duration": 3,
       "inputSize": 2513,
       "outputSize": 1652,
       "percent": 66
@@ -1332,13 +1332,13 @@
       "version": "v2.3.7",
       "duration": 8,
       "inputSize": 14088,
-      "outputSize": 9120,
-      "percent": 65
+      "outputSize": 9044,
+      "percent": 64
     },
     {
       "name": "SimpTip",
       "version": "v1.0.4",
-      "duration": 6,
+      "duration": 5,
       "inputSize": 12957,
       "outputSize": 7105,
       "percent": 55
@@ -1346,7 +1346,7 @@
     {
       "name": "Skeleton",
       "version": "v2.0.4",
-      "duration": 4,
+      "duration": 6,
       "inputSize": 9952,
       "outputSize": 5523,
       "percent": 55
@@ -1354,10 +1354,10 @@
     {
       "name": "SlitSlider",
       "version": "v1.1.0",
-      "duration": 2,
+      "duration": 1,
       "inputSize": 2170,
-      "outputSize": 997,
-      "percent": 46
+      "outputSize": 983,
+      "percent": 45
     },
     {
       "name": "Social Sign-in Buttons",
@@ -1378,33 +1378,33 @@
     {
       "name": "Spectre",
       "version": "v0.5.9",
-      "duration": 34,
+      "duration": 39,
       "inputSize": 62360,
-      "outputSize": 40633,
-      "percent": 65
+      "outputSize": 40014,
+      "percent": 64
     },
     {
       "name": "Spicetify Bloom",
       "version": "v0.0.0",
       "duration": 42,
       "inputSize": 79673,
-      "outputSize": 55254,
+      "outputSize": 55192,
       "percent": 69
     },
     {
       "name": "Spicetify Dribbblish",
       "version": "v0.0.0",
-      "duration": 10,
+      "duration": 13,
       "inputSize": 25863,
-      "outputSize": 19014,
-      "percent": 74
+      "outputSize": 18612,
+      "percent": 72
     },
     {
       "name": "Spicetify Text",
       "version": "v0.0.0",
-      "duration": 15,
+      "duration": 19,
       "inputSize": 34970,
-      "outputSize": 25863,
+      "outputSize": 25841,
       "percent": 74
     },
     {
@@ -1418,39 +1418,39 @@
     {
       "name": "Stackicons",
       "version": "v1.13.0",
-      "duration": 285,
+      "duration": 310,
       "inputSize": 1055930,
-      "outputSize": 691895,
-      "percent": 66
+      "outputSize": 688997,
+      "percent": 65
     },
     {
       "name": "StackOverflow-Dark",
       "version": "v5.1.2",
-      "duration": 119,
+      "duration": 125,
       "inputSize": 182559,
-      "outputSize": 133344,
-      "percent": 73
+      "outputSize": 131934,
+      "percent": 72
     },
     {
       "name": "Stacks",
       "version": "v2.8.6",
-      "duration": 406,
+      "duration": 450,
       "inputSize": 620329,
-      "outputSize": 487876,
+      "outputSize": 487882,
       "percent": 79
     },
     {
       "name": "Swagger UI Themes 2",
       "version": "v2.1.0",
-      "duration": 25,
+      "duration": 42,
       "inputSize": 59809,
-      "outputSize": 19369,
+      "outputSize": 19363,
       "percent": 32
     },
     {
       "name": "Swagger UI Themes 3",
       "version": "v3.0.1",
-      "duration": 23,
+      "duration": 25,
       "inputSize": 36041,
       "outputSize": 17408,
       "percent": 48
@@ -1458,7 +1458,7 @@
     {
       "name": "System",
       "version": "v0.1.11",
-      "duration": 12,
+      "duration": 14,
       "inputSize": 17664,
       "outputSize": 12589,
       "percent": 71
@@ -1466,15 +1466,15 @@
     {
       "name": "Tablecloth",
       "version": "v1.0.0",
-      "duration": 7,
+      "duration": 8,
       "inputSize": 11041,
-      "outputSize": 5720,
-      "percent": 52
+      "outputSize": 5685,
+      "percent": 51
     },
     {
       "name": "Tachyons",
       "version": "v4.12.0",
-      "duration": 58,
+      "duration": 63,
       "inputSize": 114983,
       "outputSize": 68851,
       "percent": 60
@@ -1482,7 +1482,7 @@
     {
       "name": "Tailwind Cards",
       "version": "v0.0.0",
-      "duration": 3494,
+      "duration": 3833,
       "inputSize": 4793412,
       "outputSize": 3689033,
       "percent": 77
@@ -1490,7 +1490,7 @@
     {
       "name": "Tailwind",
       "version": "v2.2.19",
-      "duration": 2631,
+      "duration": 2795,
       "inputSize": 3642351,
       "outputSize": 2827572,
       "percent": 78
@@ -1506,15 +1506,15 @@
     {
       "name": "The 50 Front-end Project #44",
       "version": "v0.0.0",
-      "duration": 5,
+      "duration": 6,
       "inputSize": 9443,
-      "outputSize": 6236,
-      "percent": 66
+      "outputSize": 6177,
+      "percent": 65
     },
     {
       "name": "The New CSS Reset",
       "version": "v1.11.3",
-      "duration": 1,
+      "duration": 0,
       "inputSize": 2901,
       "outputSize": 862,
       "percent": 30
@@ -1522,7 +1522,7 @@
     {
       "name": "Toast",
       "version": "v1.1.0",
-      "duration": 3,
+      "duration": 4,
       "inputSize": 7274,
       "outputSize": 5113,
       "percent": 70
@@ -1530,9 +1530,9 @@
     {
       "name": "Tocas",
       "version": "v5.7.0",
-      "duration": 257,
+      "duration": 338,
       "inputSize": 406431,
-      "outputSize": 256637,
+      "outputSize": 256557,
       "percent": 63
     },
     {
@@ -1554,7 +1554,7 @@
     {
       "name": "Tuesday",
       "version": "v1.3.0",
-      "duration": 4,
+      "duration": 3,
       "inputSize": 27142,
       "outputSize": 10036,
       "percent": 37
@@ -1562,7 +1562,7 @@
     {
       "name": "Tufte",
       "version": "v1.8.0",
-      "duration": 6,
+      "duration": 9,
       "inputSize": 11212,
       "outputSize": 7463,
       "percent": 67
@@ -1570,7 +1570,7 @@
     {
       "name": "Tui",
       "version": "v2.1.2",
-      "duration": 29,
+      "duration": 33,
       "inputSize": 46295,
       "outputSize": 28618,
       "percent": 62
@@ -1586,23 +1586,23 @@
     {
       "name": "UIkit",
       "version": "v3.25.17",
-      "duration": 206,
+      "duration": 218,
       "inputSize": 400726,
-      "outputSize": 272189,
-      "percent": 68
+      "outputSize": 267606,
+      "percent": 67
     },
     {
       "name": "Unfold",
       "version": "v0.0.0",
-      "duration": 25,
+      "duration": 29,
       "inputSize": 90006,
-      "outputSize": 18831,
+      "outputSize": 18823,
       "percent": 21
     },
     {
       "name": "Universal.css",
       "version": "v0.0.0",
-      "duration": 2776,
+      "duration": 3110,
       "inputSize": 5020671,
       "outputSize": 4458139,
       "percent": 89
@@ -1610,9 +1610,9 @@
     {
       "name": "USWDS",
       "version": "v3.13.0",
-      "duration": 574,
+      "duration": 622,
       "inputSize": 652623,
-      "outputSize": 449836,
+      "outputSize": 449329,
       "percent": 69
     },
     {
@@ -1626,7 +1626,7 @@
     {
       "name": "Vim CSS3 Syntax",
       "version": "v2.10.0",
-      "duration": 13,
+      "duration": 17,
       "inputSize": 32219,
       "outputSize": 16746,
       "percent": 52
@@ -1634,7 +1634,7 @@
     {
       "name": "Virtual Bookshelf",
       "version": "v1.1.0",
-      "duration": 4,
+      "duration": 2,
       "inputSize": 4989,
       "outputSize": 3557,
       "percent": 71
@@ -1644,13 +1644,13 @@
       "version": "v1.6.4",
       "duration": 7,
       "inputSize": 12210,
-      "outputSize": 7572,
-      "percent": 62
+      "outputSize": 7457,
+      "percent": 61
     },
     {
       "name": "Vivify",
       "version": "v1.0.0",
-      "duration": 9,
+      "duration": 11,
       "inputSize": 71707,
       "outputSize": 47879,
       "percent": 67
@@ -1666,15 +1666,15 @@
     {
       "name": "w3css",
       "version": "v4.10.0",
-      "duration": 17,
+      "duration": 16,
       "inputSize": 23062,
-      "outputSize": 21418,
+      "outputSize": 21378,
       "percent": 93
     },
     {
       "name": "Waffle Grid",
       "version": "v1.3.6",
-      "duration": 4,
+      "duration": 6,
       "inputSize": 8722,
       "outputSize": 6399,
       "percent": 73
@@ -1682,7 +1682,7 @@
     {
       "name": "Water",
       "version": "v2.1.1",
-      "duration": 23,
+      "duration": 25,
       "inputSize": 32362,
       "outputSize": 9418,
       "percent": 29
@@ -1690,7 +1690,7 @@
     {
       "name": "Weather Icons",
       "version": "v2.0.10",
-      "duration": 47,
+      "duration": 46,
       "inputSize": 175928,
       "outputSize": 57308,
       "percent": 33
@@ -1698,7 +1698,7 @@
     {
       "name": "Webgradients",
       "version": "v0.0.0",
-      "duration": 9,
+      "duration": 11,
       "inputSize": 22908,
       "outputSize": 14563,
       "percent": 64
@@ -1706,7 +1706,7 @@
     {
       "name": "Wenk",
       "version": "v1.0.8",
-      "duration": 2,
+      "duration": 1,
       "inputSize": 3061,
       "outputSize": 1712,
       "percent": 56
@@ -1714,17 +1714,17 @@
     {
       "name": "Wikipedia Dark",
       "version": "v3.7.9",
-      "duration": 140,
+      "duration": 148,
       "inputSize": 365866,
-      "outputSize": 293379,
+      "outputSize": 291855,
       "percent": 80
     },
     {
       "name": "Windows 95",
       "version": "v0.0.0",
-      "duration": 4,
+      "duration": 5,
       "inputSize": 7254,
-      "outputSize": 4514,
+      "outputSize": 4513,
       "percent": 62
     },
     {
@@ -1738,7 +1738,7 @@
     {
       "name": "Wing",
       "version": "v1.0.0",
-      "duration": 5,
+      "duration": 4,
       "inputSize": 8355,
       "outputSize": 5538,
       "percent": 66
@@ -1754,15 +1754,15 @@
     {
       "name": "WTF Forms",
       "version": "v2.2.0",
-      "duration": 3,
+      "duration": 6,
       "inputSize": 10548,
-      "outputSize": 6530,
+      "outputSize": 6521,
       "percent": 62
     },
     {
       "name": "YaCy",
       "version": "v4.1.2",
-      "duration": 10,
+      "duration": 11,
       "inputSize": 23758,
       "outputSize": 12238,
       "percent": 52
@@ -1778,7 +1778,7 @@
     {
       "name": "Zotero Dark Theme",
       "version": "v0.0.0",
-      "duration": 6,
+      "duration": 5,
       "inputSize": 13440,
       "outputSize": 8055,
       "percent": 60
@@ -1786,7 +1786,7 @@
     {
       "name": "zxx.lib.css",
       "version": "v2.10.0",
-      "duration": 5,
+      "duration": 6,
       "inputSize": 10224,
       "outputSize": 5966,
       "percent": 58
