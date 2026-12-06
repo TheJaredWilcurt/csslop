@@ -5,6 +5,7 @@
 import {
   containsPseudoElement,
   countNestingSelectors,
+  expandDecomposableIsCompounds,
   isUniversallyRecognizableSelector
 } from '../selectors.js';
 
@@ -13,7 +14,10 @@ import {
   createNestedSelectorMatcher,
   isSelectorWhitespace
 } from './nest-rules.js';
-import { canMoveRuleAcrossRange } from './reordering.js';
+import {
+  canMoveDeclarationsAheadOfNestedRules,
+  canMoveRuleAcrossRange
+} from './reordering.js';
 import { normalizeSelector } from './selector-normalization.js';
 import { createSiblingIndex } from './sibling-index.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
@@ -372,9 +376,27 @@ function measureSelectorListCharacters (selectors) {
 }
 
 /**
+ * Counts the separator a rule body needs between its declarations and its
+ * nested rules, which is written only when the body holds both.
+ *
+ * @param  {Array}  entries  The entries of a rule body.
+ * @return {number}          The number of characters the separator takes up.
+ */
+function measureNestedRuleSeparator (entries) {
+  const holdsDeclaration = entries.some((entry) => {
+    return entry.type === 'declaration' && Boolean(entry.property);
+  });
+  const holdsNestedRule = entries.some((entry) => {
+    return entry.type === 'rule';
+  });
+  return holdsDeclaration && holdsNestedRule ? 1 : 0;
+}
+
+/**
  * Counts the characters a list of rules takes up as selector text. Each rule
- * counts its selectors, its braces, and every rule nested within it, while
- * plain declarations count for nothing.
+ * counts its selectors, its braces, the separator between its declarations
+ * and its nested rules, and every rule nested within it, while plain
+ * declarations count for nothing.
  *
  * @param  {Array}  rules  The AST entries to measure.
  * @return {number}        The number of characters the rules take up.
@@ -383,8 +405,9 @@ function measureRuleCharacters (rules) {
   let total = 0;
   for (const rule of rules) {
     if (rule.type === 'rule') {
+      const entries = rule.declarations || [];
       // The two braces wrap the rule's declarations
-      total += measureSelectorListCharacters(rule.selectors || []) + 2 + measureRuleCharacters(rule.declarations || []);
+      total += measureSelectorListCharacters(rule.selectors || []) + 2 + measureNestedRuleSeparator(entries) + measureRuleCharacters(entries);
     }
   }
   return total;
@@ -484,6 +507,33 @@ function createWrapperDeclarations (run) {
 }
 
 /**
+ * Reports whether a run can share a wrapper without changing the cascade. The
+ * body of a run entry that is the parent itself is written into the wrapper,
+ * and the wrapper writes all of its declarations ahead of its nested rules, so
+ * the declarations of such an entry move ahead of every nested rule that came
+ * from an earlier entry of the run.
+ *
+ * @param  {Array}   run             The rules of the run paired with their nested selectors.
+ * @param  {string}  parentSelector  The shared parent selector string.
+ * @return {boolean}                 True when no entry's declarations move ahead of a nested rule that could override them.
+ */
+function keepsParentDeclarationsInCascadeOrder (run, parentSelector) {
+  const earlierEntries = [];
+  for (const entry of run) {
+    if (!isParentItselfEntry(entry)) {
+      earlierEntries.push(createNestedChild(entry));
+      continue;
+    }
+    const declarations = entry.sibling.declarations || [];
+    if (!canMoveDeclarationsAheadOfNestedRules(declarations, earlierEntries, [parentSelector])) {
+      return false;
+    }
+    earlierEntries.push(...declarations);
+  }
+  return true;
+}
+
+/**
  * Collects the run of consecutive sibling rules, starting at a given index,
  * whose selectors can all nest under a candidate parent. Comments never affect
  * the cascade, so they are passed over instead of ending the run, while any
@@ -564,7 +614,8 @@ function couldShareParent (rules, startIndex, parentSelector, siblingIndex) {
  * portion factored out. Every viable prefix of the first rule's selector is
  * tried as the parent, and the grouping that saves the most characters wins,
  * measured with the rules nested under it factored in turn, but only when it
- * saves more than the wrapper itself costs. Rules with a comma-separated
+ * saves at least what the wrapper itself costs, since nesting rules that share
+ * a parent is preferred over repeating the parent when both are as short. Rules with a comma-separated
  * selector list can join a run when every one of their selectors nests under
  * the parent.
  *
@@ -602,9 +653,12 @@ function factorCommonParentsPass (rules, allowTrailingCompound = false) {
       if (run.length < 2 && selectorCount < 2) {
         continue;
       }
+      if (!keepsParentDeclarationsInCascadeOrder(run, candidateParent)) {
+        continue;
+      }
       const declarations = createWrapperDeclarations(run);
       const savings = measureWrapperSavings(run, declarations, candidateParent);
-      if (savings > 0 && (!bestGrouping || savings > bestGrouping.savings)) {
+      if (savings >= 0 && (!bestGrouping || savings > bestGrouping.savings)) {
         bestGrouping = {
           declarations,
           end,
@@ -655,11 +709,7 @@ function containsStyleRule (entries) {
  * @param  {boolean} allowTrailingCompound  Whether nested trailing compounds may also be factored.
  * @return {Array}                          The rules with shared parents factored.
  */
-function factorCommonParents (rules, allowTrailingCompound = false) {
-  // Most rule bodies only hold declarations, which leaves nothing to factor
-  if (!containsStyleRule(rules)) {
-    return [...rules];
-  }
+function factorCommonParentsAsWritten (rules, allowTrailingCompound) {
   const rulesWithFactoredBodies = rules.map((rule) => {
     if (rule.type === 'rule' && rule.declarations) {
       return {
@@ -682,6 +732,62 @@ function factorCommonParents (rules, allowTrailingCompound = false) {
   }
 
   return factorizedRules;
+}
+
+/**
+ * Rewrites each style rule of a list so every standalone `:is()` compound of
+ * its selectors is distributed across the compound's arguments, leaving any
+ * rule without one as it is.
+ *
+ * @param  {Array}      rules  The AST entries whose selectors are distributed.
+ * @return {Array|null}        The entries with distributed selectors, or null when no selector holds a decomposable `:is()` compound.
+ */
+function distributeDecomposableIsRules (rules) {
+  let distributesAnySelector = false;
+  const distributedRules = rules.map((rule) => {
+    const hasIsSelector = rule.type === 'rule' && rule.selectors?.some((selector) => {
+      return selector.toLowerCase().includes(':is(');
+    });
+    if (!hasIsSelector) {
+      return rule;
+    }
+    const selectors = rule.selectors.flatMap(expandDecomposableIsCompounds);
+    if (selectors.length === rule.selectors.length) {
+      return rule;
+    }
+    distributesAnySelector = true;
+    return { ...rule, selectors };
+  });
+  return distributesAnySelector ? distributedRules : null;
+}
+
+/**
+ * Factors shared selector parents throughout a rule list and its nested rules.
+ * A standalone `:is()` compound, as in `nav>:is(ol,ul)`, hides the parent its
+ * arguments share, so the list is also factored with those compounds
+ * distributed, as `nav>ol,nav>ul`, which can nest as `nav{>ol,>ul{...}}`.
+ * Whether that pays off depends on the length of the selectors and how many
+ * arguments the `:is()` holds, so whichever factoring is shorter is kept.
+ *
+ * @param  {Array}   rules                  The AST entries to factor.
+ * @param  {boolean} allowTrailingCompound  Whether nested trailing compounds may also be factored.
+ * @return {Array}                          The rules with shared parents factored.
+ */
+function factorCommonParents (rules, allowTrailingCompound = false) {
+  // Most rule bodies only hold declarations, which leaves nothing to factor
+  if (!containsStyleRule(rules)) {
+    return [...rules];
+  }
+  const factoredRules = factorCommonParentsAsWritten(rules, allowTrailingCompound);
+  const distributedRules = distributeDecomposableIsRules(rules);
+  if (!distributedRules) {
+    return factoredRules;
+  }
+  const factoredDistributedRules = factorCommonParentsAsWritten(distributedRules, allowTrailingCompound);
+  if (measureRuleCharacters(factoredDistributedRules) < measureRuleCharacters(factoredRules)) {
+    return factoredDistributedRules;
+  }
+  return factoredRules;
 }
 
 /**

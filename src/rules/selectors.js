@@ -691,6 +691,97 @@ function expandDecomposableIsSelector (selector) {
 }
 
 /**
+ * @typedef  {object} StandaloneIsCompound
+ * @property {string} prefix                The selector text in front of the `:is()` compound, ending with its combinator.
+ * @property {Array}  parts                 The selectors inside the `:is()`.
+ * @property {string} suffix                The selector text behind the `:is()` compound, starting with its combinator.
+ */
+
+/**
+ * Finds the first top-level compound of a selector that is nothing but one
+ * `:is()` whose arguments can be decomposed into a plain selector list, such
+ * as the `:is(ol,ul)` of `nav>:is(ol,ul)`. Since each argument is a compound
+ * sharing one specificity, the `:is()` matches exactly what any one of its
+ * arguments would match standing in its place. An `:is()` that is the whole
+ * selector is left to `processIsSelector`, which also rewrites its arguments.
+ *
+ * @param  {string}                    selector  A minified CSS selector string.
+ * @return {StandaloneIsCompound|null}           The compound's surroundings and arguments, or null when no compound qualifies.
+ */
+function findDecomposableIsCompound (selector) {
+  let compoundStart = 0;
+  while (compoundStart <= selector.length) {
+    const boundaryIndex = findTopLevelDelimiter(selector, COMPOUND_SELECTOR_BOUNDARIES, compoundStart);
+    const compoundEnd = boundaryIndex === -1 ? selector.length : boundaryIndex;
+    const isWholeSelector = compoundStart === 0 && compoundEnd === selector.length;
+    const parts = isWholeSelector ? null : readWholeSelectorIsParts(selector.slice(compoundStart, compoundEnd));
+    if (parts && canDecomposeIsSelector(parts)) {
+      return {
+        prefix: selector.slice(0, compoundStart),
+        parts,
+        suffix: selector.slice(compoundEnd)
+      };
+    }
+    if (boundaryIndex === -1) {
+      return null;
+    }
+    compoundStart = boundaryIndex + 1;
+  }
+  return null;
+}
+
+/**
+ * Writes out one selector per argument of a standalone `:is()` compound, each
+ * with the argument standing in place of the `:is()`.
+ *
+ * @param  {StandaloneIsCompound} isCompound  The compound's surroundings and arguments.
+ * @return {Array}                            The selectors the compound distributes into.
+ */
+function writeDistributedSelectors ({ prefix, parts, suffix }) {
+  return [...new Set(parts)].sort().map((part) => {
+    return prefix + part + suffix;
+  });
+}
+
+/**
+ * Distributes the combinators around every standalone `:is()` compound of a
+ * selector across its arguments, writing `nav>:is(ol,ul)` as `nav>ol,nav>ul`,
+ * regardless of length. A distributed selector list can share its common
+ * prefix through nesting, as `nav{>ol,>ul{...}}`, where the `:is()` cannot.
+ *
+ * @param  {string} selector  A minified CSS selector string.
+ * @return {Array}            The distributed selectors, or the selector alone when it holds no decomposable `:is()` compound.
+ */
+function expandDecomposableIsCompounds (selector) {
+  const isCompound = findDecomposableIsCompound(selector);
+  if (!isCompound) {
+    return [selector];
+  }
+  return writeDistributedSelectors(isCompound).flatMap(expandDecomposableIsCompounds);
+}
+
+/**
+ * Distributes the combinators around a standalone `:is()` compound across its
+ * arguments, writing `nav>:is(ol,ul)` as `nav>ol,nav>ul`, whenever the
+ * resulting selector list is shorter. Every distributed selector repeats the
+ * text around the `:is()`, so a long prefix or suffix keeps the `:is()`.
+ *
+ * @param  {string} selector  A minified CSS selector string.
+ * @return {Array}            The distributed selectors, or the selector alone when distributing does not save bytes.
+ */
+function distributeDecomposableIsCompound (selector) {
+  const isCompound = findDecomposableIsCompound(selector);
+  if (!isCompound) {
+    return [selector];
+  }
+  const distributedSelectors = writeDistributedSelectors(isCompound);
+  if (distributedSelectors.join(',').length >= selector.length) {
+    return [selector];
+  }
+  return distributedSelectors.flatMap(distributeDecomposableIsCompound);
+}
+
+/**
  * Processes a selector by unwrapping redundant single-argument `:is()`
  * functions within it, then — for bare `:is()` selectors (where `:is()` is the
  * entire selector) — merging `:link`+`:visited` into `:any-link`,
@@ -714,7 +805,7 @@ function processIsSelector (selector, hasSiblingSelectors) {
   // Only process bare :is() selectors (where :is() is the entire selector)
   let parts = readWholeSelectorIsParts(selector);
   if (!parts) {
-    return [selector];
+    return distributeDecomposableIsCompound(selector);
   }
   // Replace :link + :visited with :any-link
   const hasLink = parts.includes(':link');
@@ -848,6 +939,21 @@ function containsNestingSelector (selector) {
 }
 
 /**
+ * Reports whether a nested selector can select the element its parent rule
+ * selects, rather than one related to it. That is the case when the subject
+ * compound, the one after the final top-level combinator, holds the nesting
+ * selector, as in `&:hover` or `.x &`, while `>*` or `& p` select the parent's
+ * children or descendants instead.
+ *
+ * @param  {string}  nestedSelector  A selector nested inside a style rule.
+ * @return {boolean}                 True when the selector's subject is the parent element itself.
+ */
+function selectsNestingParentItself (nestedSelector) {
+  const compounds = splitTopLevel(nestedSelector.trim(), COMPOUND_SELECTOR_BOUNDARIES).filter(Boolean);
+  return containsNestingSelector(compounds.at(-1) ?? '');
+}
+
+/**
  * Writes every nesting selector `&` of a selector as the given replacement,
  * leaving any ampersand written inside a string as it is.
  *
@@ -962,6 +1068,7 @@ export {
   containsPseudoElement,
   countNestingSelectors,
   describeSelectorListVendors,
+  expandDecomposableIsCompounds,
   expandDecomposableIsSelector,
   findNextFunctionCallOutsideStrings,
   flattenNestingParentIsSelector,
@@ -971,5 +1078,6 @@ export {
   PSEUDO_CLASSES_REQUIRING_ARGUMENTS,
   processIsSelector,
   replaceNestingSelectors,
+  selectsNestingParentItself,
   unwrapSingleArgumentIsFunctions
 };

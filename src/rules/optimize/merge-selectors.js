@@ -4,6 +4,7 @@
 
 import { deduplicateDeclarations } from '../../declarations/process.js';
 import { expandDecomposableIsSelector } from '../selectors.js';
+import { isNestedRule } from '../walk.js';
 
 import { canFoldMediaIntoRule } from './at-rules.js';
 import {
@@ -12,6 +13,7 @@ import {
   isPropertyDeclaration
 } from './declaration-writes.js';
 import { createOverrideIndex } from './override-index.js';
+import { canMoveDeclarationsAheadOfNestedRules } from './reordering.js';
 import { normalizeSelector } from './selector-normalization.js';
 
 /**
@@ -160,6 +162,10 @@ function decidesAnythingAfterMerge (rule, decidingDeclarations) {
  * anything at all. That is what lets `.a{color:red!important}` swallow a later
  * `.a{color:tan}` across a rule that also writes `color`.
  *
+ * Whatever the placement, the later rule's declarations are written ahead of
+ * the earlier rule's nested rules, so the merge is refused when one of those
+ * nested rules could decide the cascade against them.
+ *
  * @param  {object}      overrideIndex    The index of what each position writes to.
  * @param  {object}      earlierRule      The first of the two rules with this selector.
  * @param  {object}      laterRule        The second of the two rules with this selector.
@@ -169,6 +175,14 @@ function decidesAnythingAfterMerge (rule, decidingDeclarations) {
  * @return {string|null}                  Where to place the merged rule, or null when merging is unsafe.
  */
 function chooseMergePlacement (overrideIndex, earlierRule, laterRule, earlierPosition, laterPosition, followingEntry) {
+  const canCombineBodies = canMoveDeclarationsAheadOfNestedRules(
+    laterRule.declarations || [],
+    earlierRule.declarations || [],
+    earlierRule.selectors
+  );
+  if (!canCombineBodies) {
+    return null;
+  }
   const rulesAreAdjacent = earlierPosition === laterPosition - 1;
   if (rulesAreAdjacent) {
     return MERGE_AT_LATER_RULE;
@@ -194,6 +208,24 @@ function chooseMergePlacement (overrideIndex, earlierRule, laterRule, earlierPos
     return MERGE_AT_LATER_RULE;
   }
   return null;
+}
+
+/**
+ * Combines the bodies of two rules sharing a selector into one, the way the
+ * merged rule is written: every declaration first, in order, followed by every
+ * nested rule, in order. Keeping the declarations together lets the shorthands
+ * they state be assembled across what used to be two rules.
+ *
+ * @param  {Array} earlierEntries  The body of the earlier rule.
+ * @param  {Array} laterEntries    The body of the later rule.
+ * @return {Array}                 The combined body.
+ */
+function combineRuleBodies (earlierEntries, laterEntries) {
+  const entries = [...earlierEntries, ...laterEntries];
+  const declarations = entries.filter((entry) => {
+    return !isNestedRule(entry);
+  });
+  return [...declarations, ...entries.filter(isNestedRule)];
 }
 
 /**
@@ -233,7 +265,7 @@ function mergeSelectorRulePass (rules, mergeCaches) {
       const placement = chooseMergePlacement(overrideIndex, existingRule, rule, existingPosition, mergedPosition, slots[existingPosition + 1]);
       if (placement) {
         overrideIndex.absorbRule(existingRule, rule);
-        existingRule.declarations = deduplicateDeclarations([...existingRule.declarations, ...(rule.declarations || [])]);
+        existingRule.declarations = deduplicateDeclarations(combineRuleBodies(existingRule.declarations, rule.declarations || []));
         if (placement === MERGE_AT_LATER_RULE) {
           slots[existingPosition] = null;
           positionByRule.set(existingRule, mergedPosition);

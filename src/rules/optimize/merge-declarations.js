@@ -2,7 +2,11 @@
  * @file Folds a rule into the rule that follows it when the later rule restates everything the earlier one declares, so the two can share a selector list.
  */
 
-import { expandToLeafProperties } from '../../declarations/config.js';
+import {
+  expandToLeafProperties,
+  getLonghandsOf
+} from '../../declarations/config.js';
+import { POSITIONAL_SHORTHAND_NAMES } from '../../declarations/fold.js';
 import {
   canBuildPartialShorthand,
   PARTIAL_MERGE_SHORTHANDS
@@ -147,7 +151,8 @@ function nestedBlocksSignature (nestedBlocks) {
 }
 
 /**
- * Whether a merge that would split a partial shorthand is held back. The
+ * Whether a merge that would split a partial shorthand, or split a shorthand
+ * from the longhands a later rule could fold into it, is held back. The
  * optimizer lifts the hold to compare the result against the merged output, so
  * `blocked` records that a merge was actually held back in the current run.
  * `heldBackCount` only ever grows, so comparing it before and after a pass
@@ -214,15 +219,94 @@ function recordHeldBackPartialShorthandMerge () {
 }
 
 /**
+ * The positional shorthands each rule of the list being merged declares that a
+ * later rule with the same selectors overrides one of the longhands of. Once
+ * the two rules share one body, the override can fold into the shorthand, as
+ * `margin:0;margin-left:1px` becomes `margin:0 0 0 1px`.
+ *
+ * @type {WeakMap<object, Set<string>>}
+ */
+let foldableShorthandsByRule = new WeakMap();
+
+/**
+ * Builds the key two rules must share to be read as having the same selectors,
+ * whatever order or spelling the selectors are written in.
+ *
+ * @param  {object} rule  The AST rule node.
+ * @return {string}       The rule's normalized, order independent selector key.
+ */
+function buildSelectorListKey (rule) {
+  return rule.selectors.map(normalizeSelector).sort().join(',');
+}
+
+/**
+ * Finds, for each rule of a list, the positional shorthands it declares that a
+ * later rule with the same selectors overrides one of the longhands of.
+ *
+ * @param  {Array}                        rules  The sibling AST entries about to be merged.
+ * @return {WeakMap<object, Set<string>>}        The foldable shorthands of each rule that has any.
+ */
+function findShorthandsFoldableAcrossRules (rules) {
+  const foldableShorthands = new WeakMap();
+  const styleRules = rules.filter((rule) => {
+    return rule.type === 'rule' && rule.selectors?.length;
+  });
+  const declaredPropertiesByRule = new Map(styleRules.map((rule) => {
+    const declaredProperties = partitionRuleBody(rule.declarations).plainDeclarations.map((declaration) => {
+      return declaration.property;
+    });
+    return [rule, declaredProperties];
+  }));
+  const laterPropertiesBySelectorKey = new Map();
+  for (const rule of styleRules.toReversed()) {
+    const selectorKey = buildSelectorListKey(rule);
+    const laterProperties = laterPropertiesBySelectorKey.get(selectorKey) ?? new Set();
+    const declaredProperties = declaredPropertiesByRule.get(rule);
+    const shorthands = POSITIONAL_SHORTHAND_NAMES.filter((shorthand) => {
+      return declaredProperties.includes(shorthand) && [...getLonghandsOf(shorthand)].some((longhand) => {
+        return laterProperties.has(longhand);
+      });
+    });
+    if (shorthands.length) {
+      foldableShorthands.set(rule, new Set(shorthands));
+    }
+    laterPropertiesBySelectorKey.set(selectorKey, new Set([...laterProperties, ...declaredProperties]));
+  }
+  return foldableShorthands;
+}
+
+/**
+ * Reports whether moving declarations out of a rule would take away a
+ * shorthand that a later rule with the same selectors could fold its longhands
+ * into.
+ *
+ * @param  {object}  rule         The rule the declarations would move out of.
+ * @param  {Set}     movedLeaves  The leaf properties that would move out of the rule.
+ * @return {boolean}              True when a foldable shorthand would move away.
+ */
+function movingSplitsFoldableShorthand (rule, movedLeaves) {
+  const foldableShorthands = foldableShorthandsByRule.get(rule);
+  if (!foldableShorthands) {
+    return false;
+  }
+  return [...foldableShorthands].some((shorthand) => {
+    return [...expandToLeafProperties(shorthand)].some((leafProperty) => {
+      return movedLeaves.has(leafProperty);
+    });
+  });
+}
+
+/**
  * Reports whether moving declarations out of a rule would stop the rule from
  * being written as a partial shorthand it can be written as now. A partial
  * shorthand resets the longhands it leaves out, so once a moved longhand is
  * stated in the shared rule instead, the shorthand written from what remains
- * would cancel that value.
+ * would cancel that value. Moving a shorthand that a later rule could fold its
+ * longhands into counts as well, since the fold is lost along with it.
  *
  * @param  {object}  rule             The rule the declarations would move out of.
  * @param  {Set}     movedProperties  The property names that would move out of the rule.
- * @return {boolean}                  True when a partial shorthand the rule has would be lost.
+ * @return {boolean}                  True when a partial or foldable shorthand the rule has would be lost.
  */
 function movingBreaksPartialShorthand (rule, movedProperties) {
   const declaredProperties = new Set(partitionRuleBody(rule.declarations).plainDeclarations.map((declaration) => {
@@ -231,16 +315,17 @@ function movingBreaksPartialShorthand (rule, movedProperties) {
   const movedLeaves = new Set([...movedProperties].flatMap((property) => {
     return [...expandToLeafProperties(property)];
   }));
-  return PARTIAL_MERGE_SHORTHANDS.some((shorthand) => {
+  const breaksPartialShorthand = PARTIAL_MERGE_SHORTHANDS.some((shorthand) => {
     return canBuildPartialShorthand(shorthand, declaredProperties) && [...expandToLeafProperties(shorthand)].some((leafProperty) => {
       return movedLeaves.has(leafProperty);
     });
   });
+  return breaksPartialShorthand || movingSplitsFoldableShorthand(rule, movedLeaves);
 }
 
 /**
- * Holds back a merge that would split a partial shorthand, while the guard is
- * enforced. Whether such a merge pays off depends on the rules around it, so
+ * Holds back a merge that would split a partial shorthand, or a shorthand a
+ * later rule could fold its longhands into, while the guard is enforced. Whether such a merge pays off depends on the rules around it, so
  * the optimizer compares the output with and without it instead.
  *
  * @param  {object}  rule             The rule the declarations would move out of.
@@ -269,6 +354,24 @@ function isRestatedBy (declarations, laterDeclarationByProperty) {
     const laterDeclaration = laterDeclarationByProperty.get(declaration.property);
     return laterDeclaration !== undefined && getComparableValue(laterDeclaration) === getComparableValue(declaration);
   });
+}
+
+/**
+ * Reports whether folding a rule into the rule that restates it is worth the
+ * selectors the fold writes again. The fold repeats the later rule's selectors
+ * in the shared rule and in the remainder, which only pays off when the result
+ * is no larger, or when the shared selectors have a common nesting parent that
+ * nesting can later write just once.
+ *
+ * @param  {Array}   foldedRules    The shared rule and any remainder the fold produces.
+ * @param  {Array}   originalRules  The two rules the fold replaces.
+ * @return {boolean}                True when the fold should go ahead.
+ */
+function paysForRepeatedSelectors (foldedRules, originalRules) {
+  return (
+    calculateRunSize(foldedRules) <= calculateRunSize(originalRules) ||
+    hasSharedNestingParent(foldedRules[0])
+  );
 }
 
 /**
@@ -336,6 +439,9 @@ function mergeRuleIntoPredecessor (previousRule, rule) {
   const merged = [{ ...previousRule, selectors: combinedSelectors }];
   if (remainingDeclarations.length) {
     merged.push({ ...rule, declarations: remainingDeclarations });
+  }
+  if (!paysForRepeatedSelectors(merged, [previousRule, rule])) {
+    return null;
   }
   return merged;
 }
@@ -1565,6 +1671,7 @@ function mergeAdjacentRuleRunBySubruns (run) {
  * @return {Array}        A new array of rules with declaration-compatible consecutive rules combined.
  */
 function mergeByDeclarations (rules) {
+  foldableShorthandsByRule = findShorthandsFoldableAcrossRules(rules);
   const result = [];
   const foldIndex = createFoldIndex();
   for (const rule of rules) {

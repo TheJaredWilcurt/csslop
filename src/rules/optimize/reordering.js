@@ -4,16 +4,26 @@
  */
 
 import {
+  countNestingSelectors,
+  selectsNestingParentItself
+} from '../selectors.js';
+import { isNestedRule } from '../walk.js';
+
+import {
+  collectWrittenLeafProperties,
   expandToOverridableProperties,
-  isImportantDeclaration
+  isImportantDeclaration,
+  propertySetsOverlap
 } from './declaration-writes.js';
 import {
   findFirstPositionAtLeast,
   findLastIndexBefore
 } from './sorted-indexes.js';
 import {
+  addSpecificity,
   compareSpecificity,
   maximumRuleSpecificity,
+  maxSelectorSpecificity,
   minimumRuleSpecificity
 } from './specificity.js';
 
@@ -146,23 +156,100 @@ function createWriteIndex (entries, getWrittenProperties) {
 }
 
 /**
- * Reports whether a rule's declarations can be compared by specificity alone:
- * it is a style rule that nests nothing and holds no `!important` declaration,
- * since either would let a declaration win regardless of specificity.
- *
- * @param  {object}  rule  The sibling AST entry.
- * @return {boolean}       True when the rule's cascade position depends only on its selectors.
+ * @typedef  {object} SpecificityBounds
+ * @property {Array}  weakest            No declaration applies with less specificity than this.
+ * @property {Array}  strongest          No declaration applies with more specificity than this.
  */
-function isPlainStyleRule (rule) {
-  return rule.type === 'rule' && Boolean(rule.selectors?.length) && (rule.declarations || []).every((entry) => {
-    return entry.type === 'declaration' && !isImportantDeclaration(entry);
-  });
+
+/**
+ * Widens specificity bounds so they also cover a weakest and a strongest
+ * specificity.
+ *
+ * @param  {SpecificityBounds|null} bounds     The bounds so far, or null when there are none yet.
+ * @param  {Array}                  weakest    The weakest specificity to cover.
+ * @param  {Array}                  strongest  The strongest specificity to cover.
+ * @return {SpecificityBounds}                 The widened bounds.
+ */
+function widenSpecificityBounds (bounds, weakest, strongest) {
+  if (!bounds) {
+    return { weakest, strongest };
+  }
+  return {
+    weakest: compareSpecificity(weakest, bounds.weakest) < 0 ? weakest : bounds.weakest,
+    strongest: compareSpecificity(strongest, bounds.strongest) > 0 ? strongest : bounds.strongest
+  };
+}
+
+/**
+ * Bounds the specificity a nested rule's selectors apply with. A nested
+ * selector adds its parent's specificity to its own, unless it places the
+ * nesting selector inside a pseudo-class such as `:where(&)` that may weigh
+ * less, so a selector written with `&` is only bounded below by its own
+ * specificity. A selector repeating `&` counts its parent more than once, so
+ * it is not bounded at all.
+ *
+ * @param  {Array}                  selectors     The nested rule's selectors.
+ * @param  {SpecificityBounds}      parentBounds  The bounds of the parent rule's selectors.
+ * @return {SpecificityBounds|null}               The bounds of the nested selectors, or null when they cannot be bounded.
+ */
+function boundNestedSelectorSpecificity (selectors, parentBounds) {
+  let bounds = null;
+  for (const selector of selectors) {
+    const nestingSelectorCount = countNestingSelectors(selector);
+    if (nestingSelectorCount > 1) {
+      return null;
+    }
+    const ownSpecificity = maxSelectorSpecificity(selector);
+    const weakest = nestingSelectorCount ? ownSpecificity : addSpecificity(parentBounds.weakest, ownSpecificity);
+    bounds = widenSpecificityBounds(bounds, weakest, addSpecificity(parentBounds.strongest, ownSpecificity));
+  }
+  return bounds;
+}
+
+/**
+ * Bounds the specificity every declaration of a style rule applies with,
+ * including the declarations of the style rules nested in it. A rule holding an
+ * `!important` declaration, or a nested block other than a style rule, cannot
+ * be compared by specificity alone, since such entries can win regardless of
+ * specificity or apply under conditions of their own.
+ *
+ * @param  {object}                 rule            The AST entry.
+ * @param  {SpecificityBounds|null} [parentBounds]  The bounds of the parent rule's selectors, when the rule is nested.
+ * @return {SpecificityBounds|null}                 The bounds, or null when the rule cannot be compared by specificity alone.
+ */
+function boundPlainRuleSpecificity (rule, parentBounds = null) {
+  if (rule.type !== 'rule' || !rule.selectors?.length) {
+    return null;
+  }
+  const selectorBounds = parentBounds ?
+    boundNestedSelectorSpecificity(rule.selectors, parentBounds) :
+    {
+      weakest: minimumRuleSpecificity(rule.selectors),
+      strongest: maximumRuleSpecificity(rule.selectors)
+    };
+  if (!selectorBounds) {
+    return null;
+  }
+  let bounds = null;
+  for (const entry of rule.declarations || []) {
+    if (entry.type === 'declaration' && !isImportantDeclaration(entry)) {
+      bounds = widenSpecificityBounds(bounds, selectorBounds.weakest, selectorBounds.strongest);
+      continue;
+    }
+    const nestedBounds = entry.type === 'rule' ? boundPlainRuleSpecificity(entry, selectorBounds) : null;
+    if (!nestedBounds) {
+      return null;
+    }
+    bounds = widenSpecificityBounds(bounds, nestedBounds.weakest, nestedBounds.strongest);
+  }
+  return bounds ?? selectorBounds;
 }
 
 /**
  * Reports whether a sibling wins every property it shares with a moving rule
- * whichever of the two comes first. That holds when the sibling's weakest
- * selector is strictly more specific than the moving rule's strongest, so the
+ * whichever of the two comes first. That holds when the weakest specificity
+ * any of the sibling's declarations applies with, nested ones included, is
+ * strictly more specific than the strongest of the moving rule's, so the
  * moving rule loses either way and the order between them is irrelevant.
  *
  * @param  {object}  siblingRule  The sibling AST entry the moving rule would cross.
@@ -170,11 +257,12 @@ function isPlainStyleRule (rule) {
  * @return {boolean}              True when the sibling always outranks the moving rule.
  */
 function alwaysOutranks (siblingRule, movingRule) {
-  return (
-    isPlainStyleRule(siblingRule) &&
-    isPlainStyleRule(movingRule) &&
-    compareSpecificity(minimumRuleSpecificity(siblingRule.selectors), maximumRuleSpecificity(movingRule.selectors)) > 0
-  );
+  const siblingBounds = boundPlainRuleSpecificity(siblingRule);
+  if (!siblingBounds) {
+    return false;
+  }
+  const movingBounds = boundPlainRuleSpecificity(movingRule);
+  return Boolean(movingBounds) && compareSpecificity(siblingBounds.weakest, movingBounds.strongest) > 0;
 }
 
 /**
@@ -264,7 +352,70 @@ function canMoveRuleAcrossRange (movingRule, writeIndex, afterIndex, beforeIndex
   return findLastBlockingIndex(movingRule, writeIndex, beforeIndex, passesOutrankedSiblings) <= afterIndex;
 }
 
+/**
+ * Reports whether a nested entry of a style rule could decide the cascade
+ * against declarations of that rule moved ahead of it. Only an entry that
+ * writes one of the moved properties to the parent element itself can, and
+ * only when its weakest specificity does not strictly outrank the moved
+ * declarations, since an entry that does outrank them wins in either order.
+ * A nested grouping block, such as `@media`, may hold declarations for the
+ * parent element directly, so any overlap with one counts.
+ *
+ * @param  {object}  nestedEntry      The nested rule or grouping block the declarations would move ahead of.
+ * @param  {Set}     movedProperties  The leaf properties the moved declarations write.
+ * @param  {Array}   parentSelectors  The selectors of the rule both belong to.
+ * @return {boolean}                  True when moving the declarations ahead of the entry could change the cascade.
+ */
+function contestsParentDeclarations (nestedEntry, movedProperties, parentSelectors) {
+  if (!propertySetsOverlap(movedProperties, collectWrittenLeafProperties([nestedEntry]))) {
+    return false;
+  }
+  if (nestedEntry.type !== 'rule') {
+    return true;
+  }
+  const parentElementSelectors = (nestedEntry.selectors || []).filter(selectsNestingParentItself);
+  if (!parentElementSelectors.length) {
+    return false;
+  }
+  const nestedSpecificity = addSpecificity(
+    minimumRuleSpecificity(parentSelectors),
+    minimumRuleSpecificity(parentElementSelectors)
+  );
+  return compareSpecificity(nestedSpecificity, maximumRuleSpecificity(parentSelectors)) <= 0;
+}
+
+/**
+ * Reports whether declarations can join a style rule whose body already holds
+ * nested entries. A rule's declarations are always written ahead of its nested
+ * entries, so declarations that came after those entries move ahead of them,
+ * which is only safe when none of the entries could decide the cascade against
+ * them for the parent element. In `.a{margin:0;&:where(.x){margin:5px}}`, a
+ * later `.a{margin-top:1px}` cannot join the rule, since `&:where(.x)` would
+ * then win the top margin, while a nested `>*` styles other elements.
+ *
+ * @param  {Array}   movedEntries     The entries that would join the rule, of which only the declarations move ahead.
+ * @param  {Array}   nestedEntries    The entries of the rule's body, of which only the nested ones are moved ahead of.
+ * @param  {Array}   parentSelectors  The selectors of the rule.
+ * @return {boolean}                  True when the declarations can be written ahead of the nested entries.
+ */
+function canMoveDeclarationsAheadOfNestedRules (movedEntries, nestedEntries, parentSelectors) {
+  const crossedEntries = nestedEntries.filter(isNestedRule);
+  if (!crossedEntries.length) {
+    return true;
+  }
+  const movedProperties = collectWrittenLeafProperties(movedEntries.filter((entry) => {
+    return !isNestedRule(entry);
+  }));
+  if (!movedProperties.size) {
+    return true;
+  }
+  return !crossedEntries.some((nestedEntry) => {
+    return contestsParentDeclarations(nestedEntry, movedProperties, parentSelectors);
+  });
+}
+
 export {
+  canMoveDeclarationsAheadOfNestedRules,
   canMoveRuleAcrossRange,
   createWriteIndex,
   createWrittenPropertiesCache,
