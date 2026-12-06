@@ -391,4 +391,7 @@ function foldLonghandOverridesIntoShorthands (declarations, context) {
   return result;
 }
 
-export { foldLonghandOverridesIntoShorthands };
+export {
+  foldLonghandOverridesIntoShorthands,
+  POSITIONAL_SHORTHAND_NAMES
+};

@@ -23,6 +23,7 @@ import {
   normalizeImagePositionSeparator
 } from './positions.js';
 import { replaceOutsideStringsAndUrls } from './segments.js';
+import { reorderShadowHexColors } from './shadow.js';
 import {
   collapseShorthandParts,
   normalizeScaleComponent,
@@ -442,6 +443,8 @@ function applyPropertyOptimizations (value, property, urlTokens) {
 
   // Replace multiple spaces
   value = value.replace(/\s+/g, ' ');
+
+  value = reorderShadowHexColors(value, property);
 
   if (COLLAPSIBLE_BOX_SHORTHAND_PROPERTIES.has(property)) {
     value = collapseBoxShorthandValue(value);
