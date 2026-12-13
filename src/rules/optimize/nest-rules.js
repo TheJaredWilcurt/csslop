@@ -10,9 +10,10 @@ import {
   propertySetsOverlap
 } from './declaration-writes.js';
 import {
+  boundPlainRuleSpecificity,
+  boundsAlwaysOutrank,
   createWrittenPropertiesCache,
-  findLastBlockingIndex,
-  isCascadeOrderIrrelevant
+  findLastBlockingIndex
 } from './reordering.js';
 import { createSiblingIndex } from './sibling-index.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
@@ -243,30 +244,30 @@ function findNestingParent (emittedRules, indexBySelector, childSelector) {
  */
 function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
   const movingProperties = collectWrittenLeafProperties([rule]);
+  const siblingProperties = new Set();
+  // The moving rule's bounds do not change while the siblings are scanned
+  let movingBounds;
   for (let index = parentIndex + 1; index < emittedRules.length; index++) {
     const sibling = emittedRules[index];
-    if (sibling.type !== 'comment' && contestsWrittenProperties(sibling, rule, movingProperties)) {
+    if (sibling.type === 'comment') {
+      continue;
+    }
+    siblingProperties.clear();
+    collectWrittenLeafProperties([sibling], siblingProperties);
+    if (!propertySetsOverlap(movingProperties, siblingProperties)) {
+      continue;
+    }
+    movingBounds = movingBounds === undefined ? boundPlainRuleSpecificity(rule) : movingBounds;
+    const siblingBounds = boundPlainRuleSpecificity(sibling);
+    const cascadeOrderSettled = (
+      boundsAlwaysOutrank(siblingBounds, movingBounds) ||
+      boundsAlwaysOutrank(movingBounds, siblingBounds)
+    );
+    if (!cascadeOrderSettled) {
       return false;
     }
   }
   return true;
-}
-
-/**
- * Reports whether a sibling a moving rule would cross could decide the cascade
- * against it, which it can when the two write a property in common and the
- * order between them is not settled by specificity alone.
- *
- * @param  {object}  sibling           The sibling AST entry the rule would cross.
- * @param  {object}  movingRule        The rule that would move.
- * @param  {Set}     movingProperties  The leaf properties the moving rule writes.
- * @return {boolean}                   True when crossing the sibling could change the cascade.
- */
-function contestsWrittenProperties (sibling, movingRule, movingProperties) {
-  return (
-    propertySetsOverlap(movingProperties, collectWrittenLeafProperties([sibling])) &&
-    !isCascadeOrderIrrelevant(sibling, movingRule)
-  );
 }
 
 /**
@@ -444,8 +445,13 @@ function nestFlatRules (rules) {
       const nesting = findNestingParent(result, indexBySelector, childSelector);
       if (nesting && canNestAcrossLaterSiblings(result, nesting.parentIndex, rule)) {
         const parentRule = result[nesting.parentIndex];
-        parentRule.declarations = parentRule.declarations || [];
-        parentRule.declarations.push({ ...rule, selectors: [nesting.nestedSelector] });
+        // The declaration lists are only ever replaced, never changed in
+        // place, so the memoized facts about a list stay valid as it passes
+        // from one pass to the next
+        parentRule.declarations = [
+          ...(parentRule.declarations || []),
+          { ...rule, selectors: [nesting.nestedSelector] }
+        ];
         continue;
       }
       indexBySelector.set(childSelector, result.length);
@@ -474,8 +480,10 @@ function nestFlatRules (rules) {
 
       if (canNestAll && commonParentIndex !== null && canNestAcrossLaterSiblings(result, commonParentIndex, rule)) {
         const parentRule = result[commonParentIndex];
-        parentRule.declarations = parentRule.declarations || [];
-        parentRule.declarations.push({ ...rule, selectors: nestedSelectors });
+        parentRule.declarations = [
+          ...(parentRule.declarations || []),
+          { ...rule, selectors: nestedSelectors }
+        ];
         continue;
       }
 

@@ -62,11 +62,14 @@ function buildSelectorKey (rule) {
 let selectorKeyBySelectors = new WeakMap();
 
 /**
- * Discards every memoized selector key. The minifier calls this around each
- * stylesheet, so the cache does not outlive the pass that filled it.
+ * Discards every memoized selector key and declaration signature. The
+ * minifier calls this around each stylesheet, so the caches do not outlive
+ * the pass that filled them, and a signature built from values minified under
+ * another stylesheet's `@charset` is never reused.
  */
 function clearSelectorKeyCache () {
   selectorKeyBySelectors = new WeakMap();
+  signatureByDeclarations = new WeakMap();
 }
 
 /**
@@ -87,6 +90,16 @@ function getSelectorKey (rule) {
   }
   return selectorKey;
 }
+
+/**
+ * The declaration signatures of every rule body examined during the current
+ * stylesheet, by the body's declaration list. Passes replace a rule's
+ * declarations list rather than changing it in place, so a signature stays
+ * valid for as long as its list lives, across every rescan.
+ *
+ * @type {WeakMap<Array, string|null>}
+ */
+let signatureByDeclarations = new WeakMap();
 
 /**
  * Placement for a merged rule whose combined declarations belong where the
@@ -150,14 +163,17 @@ function findDecidingDeclarations (declarations) {
  * @return {boolean}                       True when the rule still decides something after the merge.
  */
 function decidesAnythingAfterMerge (rule, decidingDeclarations) {
-  return (rule.declarations || []).some((entry) => {
+  for (const entry of rule.declarations || []) {
     if (!isPropertyDeclaration(entry)) {
       return true;
     }
-    return [...expandToOverridableProperties(entry.property)].some((leafProperty) => {
-      return decidingDeclarations.get(leafProperty) === entry;
-    });
-  });
+    for (const leafProperty of expandToOverridableProperties(entry.property)) {
+      if (decidingDeclarations.get(leafProperty) === entry) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -232,11 +248,16 @@ function chooseMergePlacement (overrideIndex, earlierRule, laterRule, earlierPos
  * @return {Array}                 The combined body.
  */
 function combineRuleBodies (earlierEntries, laterEntries) {
-  const entries = [...earlierEntries, ...laterEntries];
-  const declarations = entries.filter((entry) => {
-    return !isNestedRule(entry);
-  });
-  return [...declarations, ...entries.filter(isNestedRule)];
+  const declarations = [];
+  const nestedRules = [];
+  // Splitting as the two bodies are walked spares copying them together first
+  for (const entry of earlierEntries) {
+    (isNestedRule(entry) ? nestedRules : declarations).push(entry);
+  }
+  for (const entry of laterEntries) {
+    (isNestedRule(entry) ? nestedRules : declarations).push(entry);
+  }
+  return [...declarations, ...nestedRules];
 }
 
 /**
@@ -325,19 +346,25 @@ function combineUniqueSelectors (firstSelectors, secondSelectors) {
 }
 
 /**
- * Builds an exact signature for a rule containing only property declarations.
+ * The value token types a declaration with a single numeric value tokenizes
+ * into. Rules holding only such declarations are the ones identical rule
+ * merging can still combine, so the signature is only built for them.
+ *
+ * @type {Set<string>}
+ */
+const NUMERIC_VALUE_TOKEN_TYPES = new Set(['dimension', 'number', 'percentage']);
+
+/**
+ * Builds an exact signature for a body containing only property declarations.
  * Minified values make equivalent authored spellings comparable, while
  * declaration order and importance remain part of the signature.
  *
- * @param  {object}      rule  The style rule being compared.
- * @return {string|null}       The declaration signature, or null for nested content or an empty body.
+ * @param  {Array}       declarations  The declaration list being described.
+ * @return {string|null}               The declaration signature, or null for nested content or a non-numeric value.
  */
-function getPlainDeclarationSignature (rule) {
-  if (rule.type !== 'rule' || !rule.selectors?.length || !rule.declarations?.length) {
-    return null;
-  }
+function computePlainDeclarationSignature (declarations) {
   const signatureParts = [];
-  for (const declaration of rule.declarations) {
+  for (const declaration of declarations) {
     if (!isPropertyDeclaration(declaration)) {
       return null;
     }
@@ -345,7 +372,7 @@ function getPlainDeclarationSignature (rule) {
     const valueTokens = tokenizeCssValue(minifiedValue);
     const isOneNumericToken = (
       valueTokens.length === 1 &&
-      ['dimension', 'number', 'percentage'].includes(valueTokens[0].type)
+      NUMERIC_VALUE_TOKEN_TYPES.has(valueTokens[0].type)
     );
     if (!isOneNumericToken) {
       return null;
@@ -357,6 +384,27 @@ function getPlainDeclarationSignature (rule) {
 }
 
 /**
+ * Builds an exact signature for a rule containing only property declarations.
+ * The signature of a declaration list is built once and reused on every
+ * rescan of the same rules, since the passes only ever replace a rule's
+ * declaration list instead of changing it in place.
+ *
+ * @param  {object}      rule  The style rule being compared.
+ * @return {string|null}       The declaration signature, or null for nested content or an empty body.
+ */
+function getPlainDeclarationSignature (rule) {
+  if (rule.type !== 'rule' || !rule.selectors?.length || !rule.declarations?.length) {
+    return null;
+  }
+  let signature = signatureByDeclarations.get(rule.declarations);
+  if (signature === undefined) {
+    signature = computePlainDeclarationSignature(rule.declarations);
+    signatureByDeclarations.set(rule.declarations, signature);
+  }
+  return signature;
+}
+
+/**
  * Combines identical declaration rules when the later one can move next to the
  * earlier one without crossing a rule that writes any of the same properties.
  *
@@ -365,8 +413,11 @@ function getPlainDeclarationSignature (rule) {
  */
 function mergeIdenticalRulesAcrossIndependentRules (rules) {
   let result = rules;
+  // A merge only ever replaces or removes a rule, so the properties a rule
+  // untouched by the merge writes stay valid for every rescan
+  const getWrittenProperties = createWrittenPropertiesCache();
   while (true) {
-    const writeIndex = createWriteIndex(result, createWrittenPropertiesCache());
+    const writeIndex = createWriteIndex(result, getWrittenProperties);
     const earlierRulesBySignature = new Map();
     let didMerge = false;
     for (let laterIndex = 0; laterIndex < result.length; laterIndex++) {

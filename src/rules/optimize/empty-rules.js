@@ -51,6 +51,14 @@ function isRuleEffectivelyEmpty (rule) {
  * @return {Array}        A new array with effectively empty rules removed.
  */
 function removeEmptyRules (rules) {
+  // The common pass removes nothing, which is found out without building an
+  // array, so later passes keep sharing the rule list they were handed
+  const firstEmptyIndex = rules.findIndex((rule) => {
+    return isRuleEffectivelyEmpty(rule);
+  });
+  if (firstEmptyIndex === -1) {
+    return rules;
+  }
   return rules.filter((rule) => {
     return !isRuleEffectivelyEmpty(rule);
   });

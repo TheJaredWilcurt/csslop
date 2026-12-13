@@ -15,7 +15,7 @@ import { minifyValue } from '../../value/minify.js';
 import {
   canShareDescribedSelectorLists,
   canShareSelectorList,
-  describeSelectorListVendors
+  getSelectorListVendors
 } from '../selectors.js';
 
 import {
@@ -49,6 +49,15 @@ function getComparableValue (declaration) {
 }
 
 /**
+ * Memoizes the whitespace-normalized form of each selector seen. Selector
+ * whitespace never changes for a given string, so each distinct selector is
+ * rewritten once rather than once per run measure that interns it.
+ *
+ * @type {Map<string, string>}
+ */
+const whitespaceNormalizedSelectors = new Map();
+
+/**
  * Trims a selector and collapses its whitespace, so selectors that differ only
  * in spacing compare as the same selector.
  *
@@ -56,8 +65,13 @@ function getComparableValue (declaration) {
  * @return {string}           The selector with its whitespace normalized.
  */
 function normalizeSelectorWhitespace (selector) {
-  // Normalize whitespace to single spaces for consistent comparison
-  return selector.trim().replace(/\s+/g, ' ');
+  let normalized = whitespaceNormalizedSelectors.get(selector);
+  if (normalized === undefined) {
+    // Normalize whitespace to single spaces for consistent comparison
+    normalized = selector.trim().replace(/\s+/g, ' ');
+    whitespaceNormalizedSelectors.set(selector, normalized);
+  }
+  return normalized;
 }
 
 /**
@@ -80,26 +94,44 @@ function deduplicateSelectors (selectors) {
 }
 
 /**
+ * The split of each declaration list into plain declarations and nested
+ * blocks, memoized for as long as the list lives. Merge passes only ever
+ * replace a rule's declaration list instead of changing it in place, and many
+ * of the run measures ask for the split of the same body several times.
+ *
+ * @type {WeakMap<Array, object>}
+ */
+const partitionByDeclarations = new WeakMap();
+
+/**
  * Splits a rule body into the declarations it sets directly and the blocks
- * nested inside it.
+ * nested inside it, reusing the split already worked out for the same list.
+ * The returned lists are shared, so they must not be changed.
  *
  * @param  {Array}  declarations  The rule body entries.
  * @return {object}               The body's `plainDeclarations` and `nestedBlocks`.
  */
 function partitionRuleBody (declarations) {
-  const plainDeclarations = [];
-  const nestedBlocks = [];
-  for (const entry of declarations || []) {
-    if (entry.property) {
-      plainDeclarations.push(entry);
-    } else {
-      nestedBlocks.push(entry);
+  let partition = partitionByDeclarations.get(declarations);
+  if (!partition) {
+    const plainDeclarations = [];
+    const nestedBlocks = [];
+    for (const entry of declarations || []) {
+      if (entry.property) {
+        plainDeclarations.push(entry);
+      } else {
+        nestedBlocks.push(entry);
+      }
+    }
+    partition = {
+      nestedBlocks,
+      plainDeclarations
+    };
+    if (declarations) {
+      partitionByDeclarations.set(declarations, partition);
     }
   }
-  return {
-    nestedBlocks,
-    plainDeclarations
-  };
+  return partition;
 }
 
 /**
@@ -131,6 +163,16 @@ function nestedBlockSignature (block) {
 }
 
 /**
+ * The combined signature of each list of nested blocks examined during the
+ * current stylesheet. A rule body's split is reused for as long as its
+ * declaration list lives, so the same list is asked for its signature over
+ * and over, and every part of one that repeats only has to be described once.
+ *
+ * @type {WeakMap<Array, string|null>}
+ */
+let signatureByNestedBlocks = new WeakMap();
+
+/**
  * Describes every block nested in a rule body as one comparable string, in the
  * order the blocks are written, since that order decides which of them wins a
  * conflict.
@@ -138,7 +180,7 @@ function nestedBlockSignature (block) {
  * @param  {Array}       nestedBlocks  The blocks nested in a rule body.
  * @return {string|null}               The combined signature, or null when any block cannot be described.
  */
-function nestedBlocksSignature (nestedBlocks) {
+function computeNestedBlocksSignature (nestedBlocks) {
   let combined = '';
   for (const block of nestedBlocks) {
     const signature = nestedBlockSignature(block);
@@ -148,6 +190,32 @@ function nestedBlocksSignature (nestedBlocks) {
     combined += signature;
   }
   return combined;
+}
+
+/**
+ * Describes the blocks nested in a rule body, reusing the description worked
+ * out for the same list.
+ *
+ * @param  {Array}       nestedBlocks  The blocks nested in a rule body.
+ * @return {string|null}               The combined signature, or null when any block cannot be described.
+ */
+function nestedBlocksSignature (nestedBlocks) {
+  let signature = signatureByNestedBlocks.get(nestedBlocks);
+  if (signature === undefined) {
+    signature = computeNestedBlocksSignature(nestedBlocks);
+    signatureByNestedBlocks.set(nestedBlocks, signature);
+  }
+  return signature;
+}
+
+/**
+ * Discards every memoized nested block signature. The minifier calls this
+ * around each stylesheet, so the cache does not outlive the pass that filled
+ * it, and a signature built from values minified under another stylesheet's
+ * `@charset` is never reused.
+ */
+function clearNestedBlocksSignatureCache () {
+  signatureByNestedBlocks = new WeakMap();
 }
 
 /**
@@ -232,12 +300,50 @@ let foldableShorthandsByRule = new WeakMap();
  * Builds the key two rules must share to be read as having the same selectors,
  * whatever order or spelling the selectors are written in.
  *
- * @param  {object} rule  The AST rule node.
- * @return {string}       The rule's normalized, order independent selector key.
+ * @param  {Array}  selectors  The rule's selector strings.
+ * @return {string}            The normalized, order independent selector key.
  */
-function buildSelectorListKey (rule) {
-  return rule.selectors.map(normalizeSelector).sort().join(',');
+function buildSelectorListKey (selectors) {
+  return selectors.map((selector) => {
+    return normalizeSelector(selector);
+  }).sort().join(',');
 }
+
+/**
+ * The selector list key of each selector array seen during the current
+ * stylesheet. Passes replace a rule's selectors with a new array rather than
+ * changing the array in place, so a key stays valid for as long as its array
+ * lives, across every merge.
+ *
+ * @type {WeakMap<Array, string>}
+ */
+const selectorListKeyBySelectors = new WeakMap();
+
+/**
+ * Returns the selector list key of a rule's selectors, building it the first
+ * time the array is seen and reusing it on every later pass.
+ *
+ * @param  {Array}  selectors  The rule's selector strings.
+ * @return {string}            The normalized, order independent selector key.
+ */
+function getSelectorListKey (selectors) {
+  let selectorListKey = selectorListKeyBySelectors.get(selectors);
+  if (selectorListKey === undefined) {
+    selectorListKey = buildSelectorListKey(selectors);
+    selectorListKeyBySelectors.set(selectors, selectorListKey);
+  }
+  return selectorListKey;
+}
+
+/**
+ * The longhand names of each positional shorthand, listed once at load time
+ * rather than spread out of their set on every rule examined.
+ *
+ * @type {Array<Array<string>>}
+ */
+const POSITIONAL_LONGHAND_LISTS = POSITIONAL_SHORTHAND_NAMES.map((shorthand) => {
+  return [...getLonghandsOf(shorthand)];
+});
 
 /**
  * Finds, for each rule of a list, the positional shorthands it declares that a
@@ -248,29 +354,30 @@ function buildSelectorListKey (rule) {
  */
 function findShorthandsFoldableAcrossRules (rules) {
   const foldableShorthands = new WeakMap();
-  const styleRules = rules.filter((rule) => {
-    return rule.type === 'rule' && rule.selectors?.length;
-  });
-  const declaredPropertiesByRule = new Map(styleRules.map((rule) => {
+  const laterPropertiesBySelectorKey = new Map();
+  for (let index = rules.length - 1; index >= 0; index--) {
+    const rule = rules[index];
+    if (rule.type !== 'rule' || !rule.selectors?.length) {
+      continue;
+    }
+    const selectorKey = getSelectorListKey(rule.selectors);
+    const laterProperties = laterPropertiesBySelectorKey.get(selectorKey) ?? new Set();
     const declaredProperties = partitionRuleBody(rule.declarations).plainDeclarations.map((declaration) => {
       return declaration.property;
     });
-    return [rule, declaredProperties];
-  }));
-  const laterPropertiesBySelectorKey = new Map();
-  for (const rule of styleRules.toReversed()) {
-    const selectorKey = buildSelectorListKey(rule);
-    const laterProperties = laterPropertiesBySelectorKey.get(selectorKey) ?? new Set();
-    const declaredProperties = declaredPropertiesByRule.get(rule);
-    const shorthands = POSITIONAL_SHORTHAND_NAMES.filter((shorthand) => {
-      return declaredProperties.includes(shorthand) && [...getLonghandsOf(shorthand)].some((longhand) => {
+    const shorthands = POSITIONAL_SHORTHAND_NAMES.filter((shorthand, shorthandIndex) => {
+      return declaredProperties.includes(shorthand) && POSITIONAL_LONGHAND_LISTS[shorthandIndex].some((longhand) => {
         return laterProperties.has(longhand);
       });
     });
     if (shorthands.length) {
       foldableShorthands.set(rule, new Set(shorthands));
     }
-    laterPropertiesBySelectorKey.set(selectorKey, new Set([...laterProperties, ...declaredProperties]));
+    const combinedProperties = new Set(laterProperties);
+    for (const property of declaredProperties) {
+      combinedProperties.add(property);
+    }
+    laterPropertiesBySelectorKey.set(selectorKey, combinedProperties);
   }
   return foldableShorthands;
 }
@@ -289,12 +396,53 @@ function movingSplitsFoldableShorthand (rule, movedLeaves) {
   if (!foldableShorthands) {
     return false;
   }
-  return [...foldableShorthands].some((shorthand) => {
-    return [...expandToLeafProperties(shorthand)].some((leafProperty) => {
-      return movedLeaves.has(leafProperty);
-    });
-  });
+  for (const shorthand of foldableShorthands) {
+    for (const leafProperty of expandToLeafProperties(shorthand)) {
+      if (movedLeaves.has(leafProperty)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
+
+/**
+ * The property names each list of declarations declares, memoized for as long
+ * as the list lives. Merge passes only ever replace a rule's declaration list
+ * instead of changing it in place, so a memoized set stays valid, and the
+ * guard asks what a rule declares once per candidate merge against it.
+ *
+ * @type {WeakMap<Array, Set<string>>}
+ */
+const declaredPropertiesByDeclarations = new WeakMap();
+
+/**
+ * Lists the properties a rule's body declares directly, reusing the set
+ * already built for the same declaration list.
+ *
+ * @param  {object} rule  The AST rule node.
+ * @return {Set}          The property names the rule declares directly.
+ */
+function getDeclaredProperties (rule) {
+  let declaredProperties = declaredPropertiesByDeclarations.get(rule.declarations);
+  if (!declaredProperties) {
+    declaredProperties = new Set(partitionRuleBody(rule.declarations).plainDeclarations.map((declaration) => {
+      return declaration.property;
+    }));
+    declaredPropertiesByDeclarations.set(rule.declarations, declaredProperties);
+  }
+  return declaredProperties;
+}
+
+/**
+ * The leaf properties each partial shorthand writes to, listed once at load
+ * time rather than spread out of their memoized set on every ask.
+ *
+ * @type {Map<string, Array<string>>}
+ */
+const PARTIAL_MERGE_LEAF_LISTS = new Map(PARTIAL_MERGE_SHORTHANDS.map((shorthand) => {
+  return [shorthand, [...expandToLeafProperties(shorthand)]];
+}));
 
 /**
  * Reports whether moving declarations out of a rule would stop the rule from
@@ -309,18 +457,25 @@ function movingSplitsFoldableShorthand (rule, movedLeaves) {
  * @return {boolean}                  True when a partial or foldable shorthand the rule has would be lost.
  */
 function movingBreaksPartialShorthand (rule, movedProperties) {
-  const declaredProperties = new Set(partitionRuleBody(rule.declarations).plainDeclarations.map((declaration) => {
-    return declaration.property;
-  }));
-  const movedLeaves = new Set([...movedProperties].flatMap((property) => {
-    return [...expandToLeafProperties(property)];
-  }));
-  const breaksPartialShorthand = PARTIAL_MERGE_SHORTHANDS.some((shorthand) => {
-    return canBuildPartialShorthand(shorthand, declaredProperties) && [...expandToLeafProperties(shorthand)].some((leafProperty) => {
+  const declaredProperties = getDeclaredProperties(rule);
+  const movedLeaves = new Set();
+  for (const property of movedProperties) {
+    for (const leafProperty of expandToLeafProperties(property)) {
+      movedLeaves.add(leafProperty);
+    }
+  }
+  for (const shorthand of PARTIAL_MERGE_SHORTHANDS) {
+    if (!canBuildPartialShorthand(shorthand, declaredProperties)) {
+      continue;
+    }
+    const breaksShorthand = PARTIAL_MERGE_LEAF_LISTS.get(shorthand).some((leafProperty) => {
       return movedLeaves.has(leafProperty);
     });
-  });
-  return breaksPartialShorthand || movingSplitsFoldableShorthand(rule, movedLeaves);
+    if (breaksShorthand) {
+      return true;
+    }
+  }
+  return movingSplitsFoldableShorthand(rule, movedLeaves);
 }
 
 /**
@@ -1164,7 +1319,7 @@ function gatherRuleMergeFacts (rule, context) {
       return selector.length;
     }),
     selectorSize: calculateSelectorSize(rule),
-    selectorVendors: describeSelectorListVendors(rule.selectors)
+    selectorVendors: getSelectorListVendors(rule.selectors)
   };
 }
 
@@ -1701,6 +1856,7 @@ function mergeByDeclarations (rules) {
 }
 
 export {
+  clearNestedBlocksSignatureCache,
   countHeldBackPartialShorthandMerges,
   isPartialShorthandGuardEnforced,
   mergeByDeclarations,

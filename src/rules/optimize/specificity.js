@@ -60,12 +60,11 @@ function isSelectorNameCharacter (characterCode) {
  * @return {number}         Negative, zero, or positive per standard comparison.
  */
 function compareSpecificity (first, second) {
-  for (let index = 0; index < 3; index++) {
-    if (first[index] !== second[index]) {
-      return first[index] - second[index];
-    }
-  }
-  return 0;
+  return (
+    (first[0] - second[0]) ||
+    (first[1] - second[1]) ||
+    (first[2] - second[2])
+  );
 }
 
 /**
@@ -295,15 +294,15 @@ function addSpecificity (first, second) {
  * @return {boolean}            Whether the nested blocks keep their current weight.
  */
 function selectorsShareSpecificity (selectors) {
-  const strongest = maximumRuleSpecificity(selectors);
-  const weakest = minimumRuleSpecificity(selectors);
-  return compareSpecificity(strongest, weakest) === 0;
+  const range = getRuleSpecificityRange(selectors);
+  return compareSpecificity(range.strongest, range.weakest) === 0;
 }
 
 export {
   addSpecificity,
   clearSpecificityCache,
   compareSpecificity,
+  getRuleSpecificityRange,
   maximumRuleSpecificity,
   maxSelectorSpecificity,
   minimumRuleSpecificity,

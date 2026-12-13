@@ -8,8 +8,8 @@ import { expandToOverridableProperties } from './declaration-writes.js';
 import {
   addSpecificity,
   compareSpecificity,
-  maximumRuleSpecificity,
-  minimumRuleSpecificity
+  getRuleSpecificityRange,
+  maximumRuleSpecificity
 } from './specificity.js';
 
 /**
@@ -90,13 +90,14 @@ function addWrittenProperties (profile, rule, specificity) {
  * @return {RuleWriteProfile}       The rule's write profile.
  */
 function buildRuleWriteProfile (rule) {
+  const selectorRange = getRuleSpecificityRange(rule.selectors);
   const profile = {
     specificityByProperty: new Map(),
-    weakestSpecificity: minimumRuleSpecificity(rule.selectors),
+    weakestSpecificity: selectorRange.weakest,
     strongestSpecificity: [0, 0, 0],
     writesStandardProperty: false
   };
-  addWrittenProperties(profile, rule, maximumRuleSpecificity(rule.selectors));
+  addWrittenProperties(profile, rule, selectorRange.strongest);
   return profile;
 }
 

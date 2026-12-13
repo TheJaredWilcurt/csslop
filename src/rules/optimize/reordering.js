@@ -22,9 +22,8 @@ import {
 import {
   addSpecificity,
   compareSpecificity,
-  maximumRuleSpecificity,
-  maxSelectorSpecificity,
-  minimumRuleSpecificity
+  getRuleSpecificityRange,
+  maxSelectorSpecificity
 } from './specificity.js';
 
 /**
@@ -146,6 +145,7 @@ function createWriteIndex (entries, getWrittenProperties) {
   let propertyWrites = null;
   return {
     barrierIndexes: collectBarrierIndexes(entries),
+    boundsByRule: new WeakMap(),
     entries,
     getWrittenProperties,
     getPropertyWrites: function () {
@@ -221,11 +221,12 @@ function boundPlainRuleSpecificity (rule, parentBounds = null) {
   if (rule.type !== 'rule' || !rule.selectors?.length) {
     return null;
   }
+  const selectorRange = parentBounds ? null : getRuleSpecificityRange(rule.selectors);
   const selectorBounds = parentBounds ?
     boundNestedSelectorSpecificity(rule.selectors, parentBounds) :
     {
-      weakest: minimumRuleSpecificity(rule.selectors),
-      strongest: maximumRuleSpecificity(rule.selectors)
+      weakest: selectorRange.weakest,
+      strongest: selectorRange.strongest
     };
   if (!selectorBounds) {
     return null;
@@ -246,35 +247,37 @@ function boundPlainRuleSpecificity (rule, parentBounds = null) {
 }
 
 /**
- * Reports whether a sibling wins every property it shares with a moving rule
- * whichever of the two comes first. That holds when the weakest specificity
- * any of the sibling's declarations applies with, nested ones included, is
- * strictly more specific than the strongest of the moving rule's, so the
- * moving rule loses either way and the order between them is irrelevant.
+ * Reports whether one rule's specificity bounds make it win every property it
+ * shares with another rule whichever of the two comes first. That holds when
+ * the weakest specificity any of its declarations applies with is strictly
+ * more specific than the strongest of the other rule's, so the other rule
+ * loses either way and the order between them is irrelevant.
  *
- * @param  {object}  siblingRule  The sibling AST entry the moving rule would cross.
- * @param  {object}  movingRule   The rule that would move.
- * @return {boolean}              True when the sibling always outranks the moving rule.
+ * @param  {SpecificityBounds|null} firstBounds   The bounds of the rule that may always outrank.
+ * @param  {SpecificityBounds|null} secondBounds  The bounds of the rule that would move.
+ * @return {boolean}                              True when the first rule always outranks the second.
  */
-function alwaysOutranks (siblingRule, movingRule) {
-  const siblingBounds = boundPlainRuleSpecificity(siblingRule);
-  if (!siblingBounds) {
-    return false;
-  }
-  const movingBounds = boundPlainRuleSpecificity(movingRule);
-  return Boolean(movingBounds) && compareSpecificity(siblingBounds.weakest, movingBounds.strongest) > 0;
+function boundsAlwaysOutrank (firstBounds, secondBounds) {
+  return Boolean(firstBounds) && Boolean(secondBounds) && compareSpecificity(firstBounds.weakest, secondBounds.strongest) > 0;
 }
 
 /**
- * Reports whether the order of two rules can never change the cascade, since
- * one of them always outranks the other on every property they share.
+ * Bounds a sibling's specificity while a write index is in use, remembering
+ * the bounds of each rule asked about, since the entries must not be mutated
+ * while the index is in use and a rule that could cross many others is widely
+ * asked about.
  *
- * @param  {object}  firstRule   The first AST entry.
- * @param  {object}  secondRule  The second AST entry.
- * @return {boolean}             True when either rule always outranks the other.
+ * @param  {object}                 writeIndex  The index built by `createWriteIndex` for the siblings.
+ * @param  {object}                 rule        The sibling AST entry to bound.
+ * @return {SpecificityBounds|null}             The bounds, or null when the rule cannot be compared by specificity alone.
  */
-function isCascadeOrderIrrelevant (firstRule, secondRule) {
-  return alwaysOutranks(firstRule, secondRule) || alwaysOutranks(secondRule, firstRule);
+function findWriteIndexRuleBounds (writeIndex, rule) {
+  let bounds = writeIndex.boundsByRule.get(rule);
+  if (bounds === undefined) {
+    bounds = boundPlainRuleSpecificity(rule);
+    writeIndex.boundsByRule.set(rule, bounds);
+  }
+  return bounds;
 }
 
 /**
@@ -283,18 +286,23 @@ function isCascadeOrderIrrelevant (firstRule, secondRule) {
  * moving rule are passed over, since they cannot block its move.
  *
  * @param  {Array<number>|undefined} sortedIndexes            The ascending indexes of the siblings that write the property.
- * @param  {object}                  movingRule               The rule that would move.
- * @param  {Array}                   entries                  The sibling AST entries.
+ * @param  {SpecificityBounds|null}  movingBounds             The bounds of the rule that would move, or null when outranked siblings are never passed over.
+ * @param  {object}                  writeIndex               The index built by `createWriteIndex` for the siblings.
  * @param  {number}                  beforeIndex              The exclusive end of the range searched backwards.
  * @param  {boolean}                 passesOutrankedSiblings  Whether siblings that always outrank the moving rule are passed over.
  * @return {number}                                           The index of the last contested sibling before the bound, or -1 when there is none.
  */
-function findLastContestedIndexBefore (sortedIndexes, movingRule, entries, beforeIndex, passesOutrankedSiblings) {
+function findLastContestedIndexBefore (sortedIndexes, movingBounds, writeIndex, beforeIndex, passesOutrankedSiblings) {
   if (!sortedIndexes) {
     return -1;
   }
+  const { entries } = writeIndex;
   let position = findFirstPositionAtLeast(sortedIndexes, beforeIndex) - 1;
-  while (passesOutrankedSiblings && position >= 0 && alwaysOutranks(entries[sortedIndexes[position]], movingRule)) {
+  while (passesOutrankedSiblings && position >= 0) {
+    const siblingBounds = findWriteIndexRuleBounds(writeIndex, entries[sortedIndexes[position]]);
+    if (!boundsAlwaysOutrank(siblingBounds, movingBounds)) {
+      break;
+    }
     position--;
   }
   return position >= 0 ? sortedIndexes[position] : -1;
@@ -314,7 +322,7 @@ function findLastContestedIndexBefore (sortedIndexes, movingRule, entries, befor
  * @return {number}                           The index of the last blocking sibling before the bound, or -1 when nothing blocks the move.
  */
 function findLastBlockingIndex (movingRule, writeIndex, beforeIndex, passesOutrankedSiblings = false) {
-  const { barrierIndexes, entries, getWrittenProperties } = writeIndex;
+  const { barrierIndexes, getWrittenProperties } = writeIndex;
   const movingProperties = getWrittenProperties(movingRule);
   const lastBarrierIndex = findLastIndexBefore(barrierIndexes, beforeIndex);
   if (movingProperties.size === 0) {
@@ -325,10 +333,13 @@ function findLastBlockingIndex (movingRule, writeIndex, beforeIndex, passesOutra
     return Math.max(lastBarrierIndex, findLastIndexBefore(writingIndexes, beforeIndex));
   }
   let lastBlockingIndex = Math.max(lastBarrierIndex, findLastIndexBefore(indexesByProperty.get('all'), beforeIndex));
+  // The moving rule's bounds affect every crossed sibling the same way, so
+  // they are only worth bounding when outranked siblings may be passed over
+  const movingBounds = passesOutrankedSiblings ? findWriteIndexRuleBounds(writeIndex, movingRule) : null;
   for (const property of movingProperties) {
     lastBlockingIndex = Math.max(
       lastBlockingIndex,
-      findLastContestedIndexBefore(indexesByProperty.get(property), movingRule, entries, beforeIndex, passesOutrankedSiblings)
+      findLastContestedIndexBefore(indexesByProperty.get(property), movingBounds, writeIndex, beforeIndex, passesOutrankedSiblings)
     );
   }
   return lastBlockingIndex;
@@ -377,11 +388,12 @@ function contestsParentDeclarations (nestedEntry, movedProperties, parentSelecto
   if (!parentElementSelectors.length) {
     return false;
   }
+  const parentRange = getRuleSpecificityRange(parentSelectors);
   const nestedSpecificity = addSpecificity(
-    minimumRuleSpecificity(parentSelectors),
-    minimumRuleSpecificity(parentElementSelectors)
+    parentRange.weakest,
+    getRuleSpecificityRange(parentElementSelectors).weakest
   );
-  return compareSpecificity(nestedSpecificity, maximumRuleSpecificity(parentSelectors)) <= 0;
+  return compareSpecificity(nestedSpecificity, parentRange.strongest) <= 0;
 }
 
 /**
@@ -415,10 +427,11 @@ function canMoveDeclarationsAheadOfNestedRules (movedEntries, nestedEntries, par
 }
 
 export {
+  boundPlainRuleSpecificity,
+  boundsAlwaysOutrank,
   canMoveDeclarationsAheadOfNestedRules,
   canMoveRuleAcrossRange,
   createWriteIndex,
   createWrittenPropertiesCache,
-  findLastBlockingIndex,
-  isCascadeOrderIrrelevant
+  findLastBlockingIndex
 };

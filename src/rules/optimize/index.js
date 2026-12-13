@@ -24,6 +24,7 @@ import {
   factorSelectorBranches
 } from './factor-parents.js';
 import {
+  clearNestedBlocksSignatureCache,
   countHeldBackPartialShorthandMerges,
   isPartialShorthandGuardEnforced,
   mergeByDeclarations,
@@ -80,6 +81,7 @@ function clearOptimizationCaches () {
   clearCandidateParentSelectorCache();
   clearNestingParentCache();
   clearViableParentCandidateCache();
+  clearNestedBlocksSignatureCache();
   clearSelectorKeyCache();
   optimizedRuleListsByContent.clear();
 }
@@ -122,15 +124,29 @@ function cloneSyntaxTree (value) {
  * @return {Array}           A new array of rules with their redundant declarations removed.
  */
 function deduplicateRuleDeclarations (rules, context) {
-  return rules.map((rule) => {
+  let deduplicatedAny = false;
+  const deduplicatedRules = rules.map((rule) => {
     if (rule.type !== 'rule' || !rule.declarations) {
       return rule;
     }
+    const declarations = collapseBorderTrioWithPerEdgeOverrides(deduplicateDeclarations(rule.declarations), context);
+    const nothingChanged = (
+      declarations.length === rule.declarations.length &&
+      declarations.every((declaration, index) => {
+        return declaration === rule.declarations[index];
+      })
+    );
+    if (nothingChanged) {
+      return rule;
+    }
+    deduplicatedAny = true;
     return {
       ...rule,
-      declarations: collapseBorderTrioWithPerEdgeOverrides(deduplicateDeclarations(rule.declarations), context)
+      declarations
     };
   });
+  // The common pass deduplicates nothing, which leaves the list as it was
+  return deduplicatedAny ? deduplicatedRules : rules;
 }
 
 /**
