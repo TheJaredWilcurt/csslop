@@ -29,8 +29,6 @@ const knownBad = [
   'spicetify-bloom-v0.0.0.css',
   'stackicons-v1.13.0.css',
   'stacks-v2.8.6.css',
-  'tw-animate-css-v1.4.0.css',
-  'universal-v0.0.0.css',
   'uswds-v3.13.0.css',
   'wikipedia-dark-v3.7.9.css'
 ];
