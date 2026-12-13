@@ -26,6 +26,13 @@ const NUMERIC_INITIAL_PROPERTIES = new Set([
 const ZERO_INITIAL_PROPERTIES = new Set(['margin', 'padding']);
 
 /**
+ * Properties whose `initial` value is `none`.
+ *
+ * @type {Set<string>}
+ */
+const NONE_INITIAL_PROPERTIES = new Set(['margin-trim']);
+
+/**
  * Properties whose `initial` value is `auto`.
  *
  * @type {Set<string>}
@@ -88,6 +95,9 @@ function resolveInitialKeyword (value, property) {
   }
   if (ZERO_INITIAL_PROPERTIES.has(property)) {
     return '0';
+  }
+  if (NONE_INITIAL_PROPERTIES.has(property)) {
+    return 'none';
   }
   if (AUTO_INITIAL_PROPERTIES.has(property)) {
     return 'auto';

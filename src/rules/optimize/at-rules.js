@@ -2,6 +2,7 @@
  * @file Consolidates grouping at-rules by merging matching `@media` and `@layer` blocks, and drops the `@keyframes` that a later definition replaces.
  */
 
+import { splitTopLevelCommaList } from '../../parser/source-search.js';
 import { minifyValue } from '../../value/minify.js';
 import {
   containsIEHack,
@@ -30,6 +31,14 @@ import {
  * @return {Array}        A new array of rules with IE-exclusive media queries removed.
  */
 function removeIEMediaRules (rules) {
+  // The common pass removes nothing, which is found out without building an
+  // array, so later passes keep sharing the rule list they were handed
+  const holdsIEHack = rules.some((rule) => {
+    return rule.type === 'media' && containsIEHack(rule.media);
+  });
+  if (!holdsIEHack) {
+    return rules;
+  }
   return rules.filter((rule) => {
     if (rule.type === 'media' && containsIEHack(rule.media)) {
       return false;
@@ -122,11 +131,16 @@ function simplifyMediaBlock (rule) {
     }
   }
   const outerQuery = parseJoinableMediaQuery(rule.media);
+  const keptChildren = children.filter((child) => {
+    return !(child.type === 'media' && areExclusiveMediaTypes(outerQuery, parseJoinableMediaQuery(child.media)));
+  });
+  // The common block keeps every child, in which case there is nothing to copy
+  if (keptChildren.length === children.length) {
+    return rule;
+  }
   return {
     ...rule,
-    rules: children.filter((child) => {
-      return !(child.type === 'media' && areExclusiveMediaTypes(outerQuery, parseJoinableMediaQuery(child.media)));
-    })
+    rules: keptChildren
   };
 }
 
@@ -137,15 +151,27 @@ function simplifyMediaBlock (rule) {
  * @return {Array}        A new array of rules with nested `@media` blocks simplified.
  */
 function simplifyNestedMediaRules (rules) {
-  return rules.flatMap((rule) => {
+  let simplifiedAny = false;
+  const simplifiedRules = [];
+  for (const rule of rules) {
     if (rule.type !== 'media') {
-      return [rule];
+      simplifiedRules.push(rule);
+      continue;
     }
     const simplified = simplifyMediaBlock(rule);
+    if (simplified === rule) {
+      simplifiedRules.push(rule);
+      continue;
+    }
+    simplifiedAny = true;
     const hadContent = Boolean(rule.rules?.length);
     const isEmptiedByDeadContent = hadContent && !simplified.rules.length;
-    return isEmptiedByDeadContent ? [] : [simplified];
-  });
+    if (!isEmptiedByDeadContent) {
+      simplifiedRules.push(simplified);
+    }
+  }
+  // The common pass simplifies nothing, which leaves the list as it was
+  return simplifiedAny ? simplifiedRules : rules;
 }
 
 /**
@@ -730,6 +756,61 @@ function mergeLayerRules (rules, mergeSelectorRules) {
   return result;
 }
 
+/**
+ * Replaces a leading layer-order statement with its layer blocks in the
+ * declared order when every named layer has exactly one top-level block.
+ *
+ * @param  {Array} rules  The AST rule nodes to reorder.
+ * @return {Array}        The reordered rules, or the original list when it cannot be safely rewritten.
+ */
+function reorderLayerBlocksToMatchStatement (rules) {
+  const statementIndex = rules.findIndex((rule) => {
+    return rule.type === 'layer' && !Array.isArray(rule.rules);
+  });
+  if (statementIndex === -1) {
+    return rules;
+  }
+  const statement = rules[statementIndex];
+  const layerNames = splitTopLevelCommaList(normalizeLayerNames(statement.layer));
+  if (!layerNames.length || layerNames.some((layerName) => {
+    return !layerName;
+  }) || new Set(layerNames).size !== layerNames.length) {
+    return rules;
+  }
+
+  const blocksByName = new Map();
+  for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
+    const rule = rules[ruleIndex];
+    if (rule.type !== 'layer' || rule === statement) {
+      continue;
+    }
+    if (ruleIndex < statementIndex || !Array.isArray(rule.rules)) {
+      return rules;
+    }
+    const layerName = normalizeLayerNames(rule.layer);
+    if (!layerName || layerName.includes(',') || !layerNames.includes(layerName) || blocksByName.has(layerName)) {
+      return rules;
+    }
+    blocksByName.set(layerName, rule);
+  }
+  if (blocksByName.size !== layerNames.length) {
+    return rules;
+  }
+
+  const reorderedRules = rules.filter((rule) => {
+    return rule !== statement;
+  });
+  let blockIndex = 0;
+  for (let ruleIndex = 0; ruleIndex < reorderedRules.length; ruleIndex++) {
+    if (reorderedRules[ruleIndex].type !== 'layer') {
+      continue;
+    }
+    reorderedRules[ruleIndex] = blocksByName.get(layerNames[blockIndex]);
+    blockIndex++;
+  }
+  return reorderedRules;
+}
+
 export {
   canFoldMediaIntoRule,
   deduplicateKeyframes,
@@ -738,5 +819,6 @@ export {
   mergeLayerRules,
   mergeMediaRules,
   removeIEMediaRules,
+  reorderLayerBlocksToMatchStatement,
   simplifyNestedMediaRules
 };

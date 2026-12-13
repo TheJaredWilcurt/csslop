@@ -3,7 +3,12 @@
  */
 
 import { deduplicateDeclarations } from '../../declarations/process.js';
-import { expandDecomposableIsSelector } from '../selectors.js';
+import { tokenizeCssValue } from '../../parser/tokenizer.js';
+import { minifyValue } from '../../value/minify.js';
+import {
+  canShareSelectorList,
+  expandDecomposableIsSelector
+} from '../selectors.js';
 import { isNestedRule } from '../walk.js';
 
 import { canFoldMediaIntoRule } from './at-rules.js';
@@ -13,8 +18,14 @@ import {
   isPropertyDeclaration
 } from './declaration-writes.js';
 import { createOverrideIndex } from './override-index.js';
-import { canMoveDeclarationsAheadOfNestedRules } from './reordering.js';
+import {
+  canMoveDeclarationsAheadOfNestedRules,
+  canMoveRuleAcrossRange,
+  createWriteIndex,
+  createWrittenPropertiesCache
+} from './reordering.js';
 import { normalizeSelector } from './selector-normalization.js';
+import { selectorsShareSpecificity } from './specificity.js';
 
 /**
  * Builds the key two rules must share to be considered the same selector.
@@ -51,11 +62,14 @@ function buildSelectorKey (rule) {
 let selectorKeyBySelectors = new WeakMap();
 
 /**
- * Discards every memoized selector key. The minifier calls this around each
- * stylesheet, so the cache does not outlive the pass that filled it.
+ * Discards every memoized selector key and declaration signature. The
+ * minifier calls this around each stylesheet, so the caches do not outlive
+ * the pass that filled them, and a signature built from values minified under
+ * another stylesheet's `@charset` is never reused.
  */
 function clearSelectorKeyCache () {
   selectorKeyBySelectors = new WeakMap();
+  signatureByDeclarations = new WeakMap();
 }
 
 /**
@@ -76,6 +90,16 @@ function getSelectorKey (rule) {
   }
   return selectorKey;
 }
+
+/**
+ * The declaration signatures of every rule body examined during the current
+ * stylesheet, by the body's declaration list. Passes replace a rule's
+ * declarations list rather than changing it in place, so a signature stays
+ * valid for as long as its list lives, across every rescan.
+ *
+ * @type {WeakMap<Array, string|null>}
+ */
+let signatureByDeclarations = new WeakMap();
 
 /**
  * Placement for a merged rule whose combined declarations belong where the
@@ -139,14 +163,17 @@ function findDecidingDeclarations (declarations) {
  * @return {boolean}                       True when the rule still decides something after the merge.
  */
 function decidesAnythingAfterMerge (rule, decidingDeclarations) {
-  return (rule.declarations || []).some((entry) => {
+  for (const entry of rule.declarations || []) {
     if (!isPropertyDeclaration(entry)) {
       return true;
     }
-    return [...expandToOverridableProperties(entry.property)].some((leafProperty) => {
-      return decidingDeclarations.get(leafProperty) === entry;
-    });
-  });
+    for (const leafProperty of expandToOverridableProperties(entry.property)) {
+      if (decidingDeclarations.get(leafProperty) === entry) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -221,11 +248,16 @@ function chooseMergePlacement (overrideIndex, earlierRule, laterRule, earlierPos
  * @return {Array}                 The combined body.
  */
 function combineRuleBodies (earlierEntries, laterEntries) {
-  const entries = [...earlierEntries, ...laterEntries];
-  const declarations = entries.filter((entry) => {
-    return !isNestedRule(entry);
-  });
-  return [...declarations, ...entries.filter(isNestedRule)];
+  const declarations = [];
+  const nestedRules = [];
+  // Splitting as the two bodies are walked spares copying them together first
+  for (const entry of earlierEntries) {
+    (isNestedRule(entry) ? nestedRules : declarations).push(entry);
+  }
+  for (const entry of laterEntries) {
+    (isNestedRule(entry) ? nestedRules : declarations).push(entry);
+  }
+  return [...declarations, ...nestedRules];
 }
 
 /**
@@ -292,6 +324,142 @@ function mergeSelectorRulePass (rules, mergeCaches) {
 }
 
 /**
+ * Combines selector lists while keeping the first spelling of each normalized
+ * selector.
+ *
+ * @param  {Array} firstSelectors   The selectors of the earlier rule.
+ * @param  {Array} secondSelectors  The selectors of the later rule.
+ * @return {Array}                  The unique selectors in their original order.
+ */
+function combineUniqueSelectors (firstSelectors, secondSelectors) {
+  const seenSelectors = new Set();
+  const combinedSelectors = [];
+  for (const selector of [...firstSelectors, ...secondSelectors]) {
+    const normalizedSelector = normalizeSelector(selector);
+    if (seenSelectors.has(normalizedSelector)) {
+      continue;
+    }
+    seenSelectors.add(normalizedSelector);
+    combinedSelectors.push(selector);
+  }
+  return combinedSelectors;
+}
+
+/**
+ * The value token types a declaration with a single numeric value tokenizes
+ * into. Rules holding only such declarations are the ones identical rule
+ * merging can still combine, so the signature is only built for them.
+ *
+ * @type {Set<string>}
+ */
+const NUMERIC_VALUE_TOKEN_TYPES = new Set(['dimension', 'number', 'percentage']);
+
+/**
+ * Builds an exact signature for a body containing only property declarations.
+ * Minified values make equivalent authored spellings comparable, while
+ * declaration order and importance remain part of the signature.
+ *
+ * @param  {Array}       declarations  The declaration list being described.
+ * @return {string|null}               The declaration signature, or null for nested content or a non-numeric value.
+ */
+function computePlainDeclarationSignature (declarations) {
+  const signatureParts = [];
+  for (const declaration of declarations) {
+    if (!isPropertyDeclaration(declaration)) {
+      return null;
+    }
+    const minifiedValue = minifyValue(declaration);
+    const valueTokens = tokenizeCssValue(minifiedValue);
+    const isOneNumericToken = (
+      valueTokens.length === 1 &&
+      NUMERIC_VALUE_TOKEN_TYPES.has(valueTokens[0].type)
+    );
+    if (!isOneNumericToken) {
+      return null;
+    }
+    const importance = isImportantDeclaration(declaration) ? '!important' : '';
+    signatureParts.push(declaration.property + ':' + minifiedValue + importance);
+  }
+  return signatureParts.join(';');
+}
+
+/**
+ * Builds an exact signature for a rule containing only property declarations.
+ * The signature of a declaration list is built once and reused on every
+ * rescan of the same rules, since the passes only ever replace a rule's
+ * declaration list instead of changing it in place.
+ *
+ * @param  {object}      rule  The style rule being compared.
+ * @return {string|null}       The declaration signature, or null for nested content or an empty body.
+ */
+function getPlainDeclarationSignature (rule) {
+  if (rule.type !== 'rule' || !rule.selectors?.length || !rule.declarations?.length) {
+    return null;
+  }
+  let signature = signatureByDeclarations.get(rule.declarations);
+  if (signature === undefined) {
+    signature = computePlainDeclarationSignature(rule.declarations);
+    signatureByDeclarations.set(rule.declarations, signature);
+  }
+  return signature;
+}
+
+/**
+ * Combines identical declaration rules when the later one can move next to the
+ * earlier one without crossing a rule that writes any of the same properties.
+ *
+ * @param  {Array} rules  The sibling entries to merge.
+ * @return {Array}        The entries with safely relocatable identical rules combined.
+ */
+function mergeIdenticalRulesAcrossIndependentRules (rules) {
+  let result = rules;
+  // A merge only ever replaces or removes a rule, so the properties a rule
+  // untouched by the merge writes stay valid for every rescan
+  const getWrittenProperties = createWrittenPropertiesCache();
+  while (true) {
+    const writeIndex = createWriteIndex(result, getWrittenProperties);
+    const earlierRulesBySignature = new Map();
+    let didMerge = false;
+    for (let laterIndex = 0; laterIndex < result.length; laterIndex++) {
+      const laterRule = result[laterIndex];
+      const signature = getPlainDeclarationSignature(laterRule);
+      if (signature === null) {
+        continue;
+      }
+      const earlierIndexes = earlierRulesBySignature.get(signature) || [];
+      for (const earlierIndex of earlierIndexes) {
+        const earlierRule = result[earlierIndex];
+        const combinedSelectors = combineUniqueSelectors(earlierRule.selectors, laterRule.selectors);
+        const selectorsCanMerge = (
+          canShareSelectorList(earlierRule.selectors, laterRule.selectors) &&
+          selectorsShareSpecificity(combinedSelectors)
+        );
+        if (!selectorsCanMerge || !canMoveRuleAcrossRange(laterRule, writeIndex, earlierIndex, laterIndex, false)) {
+          continue;
+        }
+        const mergedRules = [...result];
+        mergedRules[earlierIndex] = {
+          ...earlierRule,
+          selectors: combinedSelectors
+        };
+        mergedRules.splice(laterIndex, 1);
+        result = mergedRules;
+        didMerge = true;
+        break;
+      }
+      if (didMerge) {
+        break;
+      }
+      earlierIndexes.push(laterIndex);
+      earlierRulesBySignature.set(signature, earlierIndexes);
+    }
+    if (!didMerge) {
+      return result;
+    }
+  }
+}
+
+/**
  * Reconsiders blocked pairs after merges relocate the rules that blocked them.
  * Each productive pass removes a rule, so this reaches a fixed point without
  * rerunning parsing or unrelated optimizations.
@@ -304,12 +472,18 @@ function mergeSelectorRules (rules) {
     profileByRule: new Map()
   };
   let previousRules = rules;
-  let mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
-  while (mergedRules.length < previousRules.length) {
-    previousRules = mergedRules;
-    mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
+  while (true) {
+    let mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
+    while (mergedRules.length < previousRules.length) {
+      previousRules = mergedRules;
+      mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
+    }
+    const mergedIdenticalRules = mergeIdenticalRulesAcrossIndependentRules(mergedRules);
+    if (mergedIdenticalRules.length === mergedRules.length) {
+      return mergedRules;
+    }
+    previousRules = mergedIdenticalRules;
   }
-  return mergedRules;
 }
 
 export {

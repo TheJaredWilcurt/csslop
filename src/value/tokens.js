@@ -4,7 +4,10 @@
 
 import { tokenizeCssValue } from '../parser/tokenizer.js';
 
-import { shortenNumericText } from './numbers.js';
+import {
+  parseNumericParts,
+  shortenNumericText
+} from './numbers.js';
 
 /**
  * One token of a value, as the tokenizer reads it.
@@ -180,6 +183,92 @@ const NUMBER_ARGUMENT_FUNCTIONS = new Set([
 ]);
 
 /**
+ * Length units whose zero magnitude is interchangeable with the unitless
+ * zero outside CSS math functions.
+ *
+ * @type {Set<string>}
+ */
+const ZERO_LENGTH_UNITS = new Set([
+  'cap',
+  'ch',
+  'cm',
+  'cqmax',
+  'cqmin',
+  'cqb',
+  'cqh',
+  'cqi',
+  'cqw',
+  'dvb',
+  'dvh',
+  'dvi',
+  'dvmax',
+  'dvmin',
+  'dvw',
+  'em',
+  'ex',
+  'ic',
+  'in',
+  'lh',
+  'lvb',
+  'lvh',
+  'lvi',
+  'lvmax',
+  'lvmin',
+  'lvw',
+  'mm',
+  'pc',
+  'pt',
+  'px',
+  'q',
+  'rem',
+  'rlh',
+  'svb',
+  'svh',
+  'svi',
+  'svmax',
+  'svmin',
+  'svw',
+  'vb',
+  'vh',
+  'vi',
+  'vmax',
+  'vmin',
+  'vw'
+]);
+
+/**
+ * Removes a length unit from dimensions whose exact numeric value is zero.
+ * Math functions are left intact because their dimensional type is part of
+ * the expression's grammar.
+ *
+ * @param  {string} value  A CSS value whose top-level dimensions are checked.
+ * @return {string}        The value with eligible zero lengths written as `0`.
+ */
+function removeUnitsFromZeroLengthDimensions (value) {
+  let functionDepth = 0;
+  return tokenizeCssValue(value).map((token) => {
+    if (token.type === 'function' || token.text === '(') {
+      functionDepth++;
+      return token.text;
+    }
+    if (token.text === ')') {
+      if (functionDepth > 0) {
+        functionDepth--;
+      }
+      return token.text;
+    }
+    if (functionDepth > 0 || token.type !== 'dimension') {
+      return token.text;
+    }
+    const numericParts = parseNumericParts(token.text);
+    if (!numericParts || numericParts.digits || !ZERO_LENGTH_UNITS.has(numericParts.unit.toLowerCase())) {
+      return token.text;
+    }
+    return '0';
+  }).join('');
+}
+
+/**
  * Reports whether a unitless number token sits where only a `<number>` is
  * accepted, either directly in a number-valued property or directly inside a
  * function that takes number arguments.
@@ -235,5 +324,6 @@ function shortenDimensionNumbers (value, property = '') {
 
 export {
   elideRedundantSeparators,
+  removeUnitsFromZeroLengthDimensions,
   shortenDimensionNumbers
 };

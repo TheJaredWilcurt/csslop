@@ -1003,6 +1003,33 @@ function collectVendorPrefixes (selector, prefixes) {
 }
 
 /**
+ * Memoizes the vendor prefixes of each selector string seen. A vendor prefix
+ * never changes for a given selector, so each distinct selector is tokenized
+ * once rather than once per pair of rules compared.
+ *
+ * @type {Map<string, string>}
+ */
+const vendorPrefixesBySelector = new Map();
+
+/**
+ * Returns the sorted vendor prefixes of a single selector, tokenizing the
+ * selector only the first time it is seen.
+ *
+ * @param  {string} selector  The selector string to inspect.
+ * @return {string}           The comma-joined, sorted vendor prefixes.
+ */
+function getSelectorVendorPrefixes (selector) {
+  let prefixText = vendorPrefixesBySelector.get(selector);
+  if (prefixText === undefined) {
+    const prefixes = new Set();
+    collectVendorPrefixes(selector, prefixes);
+    prefixText = [...prefixes].sort().join(',');
+    vendorPrefixesBySelector.set(selector, prefixText);
+  }
+  return prefixText;
+}
+
+/**
  * Describes which vendors' browsers a selector list is written for, as the
  * sorted vendor prefixes its pseudo-classes and pseudo-elements use. A list
  * without any vendor prefix is described by an empty string.
@@ -1011,11 +1038,47 @@ function collectVendorPrefixes (selector, prefixes) {
  * @return {string}            The comma-joined, sorted vendor prefixes.
  */
 function describeSelectorListVendors (selectors) {
+  if (selectors.length === 1) {
+    return getSelectorVendorPrefixes(selectors[0]);
+  }
   const prefixes = new Set();
   for (const selector of selectors) {
-    collectVendorPrefixes(selector, prefixes);
+    const prefixText = getSelectorVendorPrefixes(selector);
+    if (!prefixText) {
+      continue;
+    }
+    for (const prefix of prefixText.split(',')) {
+      prefixes.add(prefix);
+    }
   }
   return [...prefixes].sort().join(',');
+}
+
+/**
+ * The vendor description of each selector list seen, memoized for as long as
+ * its array lives. Passes replace a rule's selectors with a new array rather
+ * than changing the array in place, so a description stays valid across every
+ * pass the array survives.
+ *
+ * @type {WeakMap<Array, string>}
+ */
+const vendorsBySelectorList = new WeakMap();
+
+/**
+ * Describes a selector list's vendors, describing the same list only once, so
+ * comparisons that a pass runs against the same list over and over skip
+ * tokenizing its selectors again.
+ *
+ * @param  {Array}  selectors  The selectors of the list.
+ * @return {string}            The comma-joined, sorted vendor prefixes.
+ */
+function getSelectorListVendors (selectors) {
+  let vendors = vendorsBySelectorList.get(selectors);
+  if (vendors === undefined) {
+    vendors = describeSelectorListVendors(selectors);
+    vendorsBySelectorList.set(selectors, vendors);
+  }
+  return vendors;
 }
 
 /**
@@ -1034,9 +1097,9 @@ function describeSelectorListVendors (selectors) {
 function canShareSelectorList (firstSelectors, secondSelectors) {
   return canShareDescribedSelectorLists(
     firstSelectors,
-    describeSelectorListVendors(firstSelectors),
+    getSelectorListVendors(firstSelectors),
     secondSelectors,
-    describeSelectorListVendors(secondSelectors)
+    getSelectorListVendors(secondSelectors)
   );
 }
 
@@ -1067,11 +1130,11 @@ export {
   containsNestingSelector,
   containsPseudoElement,
   countNestingSelectors,
-  describeSelectorListVendors,
   expandDecomposableIsCompounds,
   expandDecomposableIsSelector,
   findNextFunctionCallOutsideStrings,
   flattenNestingParentIsSelector,
+  getSelectorListVendors,
   hasTopLevelCombinator,
   isUniversallyRecognizableSelector,
   mergeAdjacentWherePseudoClasses,
