@@ -28,6 +28,7 @@ import { replaceOutsideStringsAndUrls } from './segments.js';
 import { formatResolvedNumber } from './shared.js';
 import {
   elideRedundantSeparators,
+  removeUnitsFromZeroLengthDimensions,
   shortenDimensionNumbers
 } from './tokens.js';
 import { optimizeUnicodeRange } from './unicode-range.js';
@@ -140,9 +141,14 @@ function computeMinifiedValue (declaration) {
 
     // Zeros and Decimals
     if (declaration.property !== 'initial-value') {
-      // Strip units from zero values (0px → 0, 0em → 0, etc.) at a value boundary,
-      // including the closing parenthesis of a function written against it
-      value = value.replace(/(^|\s|,|\(|\))0(?:px|em|rem|vw|vh|cm|mm|in|pt|pc|ex|ch|vmin|vmax)(?=\s|,|$|\)|!)/g, '$10');
+      if (isCustomProperty(declaration.property)) {
+        // Keep existing integer-zero handling for custom properties, where
+        // substituted token types can affect the consuming grammar.
+        // The boundaries keep this match limited to a standalone dimension token.
+        value = value.replace(/(^|\s|,|\(|\))0(?:px|em|rem|vw|vh|cm|mm|in|pt|pc|ex|ch|vmin|vmax)(?=\s|,|$|\)|!)/g, '$10');
+      } else {
+        value = removeUnitsFromZeroLengthDimensions(value);
+      }
     }
     value = value.replace(/(^|\s|,|\()(-?)0+(\.\d+)/g, '$1$2$3'); // e.g. 0.5 -> .5, -0.5 -> -.5
     value = roundStandaloneNumber(value, declaration.property);

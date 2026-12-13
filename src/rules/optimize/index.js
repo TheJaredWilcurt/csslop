@@ -13,6 +13,7 @@ import {
   mergeLayerRules,
   mergeMediaRules,
   removeIEMediaRules,
+  reorderLayerBlocksToMatchStatement,
   simplifyNestedMediaRules
 } from './at-rules.js';
 import { removeEmptyRules } from './empty-rules.js';
@@ -257,6 +258,11 @@ const OPTIMIZATION_PASSES = [
   {
     run: function (rules) {
       return mergeLayerRules(rules, mergeSelectorRules);
+    }
+  },
+  {
+    run: function (rules) {
+      return reorderLayerBlocksToMatchStatement(rules);
     }
   },
   {

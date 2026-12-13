@@ -5,6 +5,7 @@
 import { processDeclarations } from '../declarations/process.js';
 import {
   findMatchingParenthesis,
+  skipBracketedGroup,
   skipParenthesizedGroup,
   skipQuotedString,
   splitTopLevelCommaList,
@@ -335,7 +336,7 @@ function stringifyAtRule (rule, context) {
 
   const renderedDeclarations = stringifyDeclarations(declarations);
   const renderedNestedRules = stringifyChildRules(nestedRules, context);
-  const body = [renderedDeclarations, renderedNestedRules].filter(Boolean).join('');
+  const body = joinDeclarationsAndNestedRules(renderedDeclarations, renderedNestedRules);
   if (!body) {
     return '';
   }
@@ -441,8 +442,7 @@ function minifySelector (selector) {
   }
   if (minified.includes('::')) {
     // Convert double-colon pseudo-elements to single-colon legacy form
-    minified = minified.replace(/::before/g, ':before');
-    minified = minified.replace(/::after/g, ':after');
+    minified = normalizeLegacyPseudoElements(minified);
   }
   if (minified.includes('*')) {
     // Strip redundant universal selector `*` when it precedes an ID, class, or attribute selector
@@ -458,6 +458,68 @@ function minifySelector (selector) {
   minified = mergeAdjacentWherePseudoClasses(minified);
   minified = minifyLanguageSelector(minified);
   return minified;
+}
+
+/**
+ * Converts legacy pseudo-elements to their single-colon spelling without
+ * changing text inside strings, attribute selectors, or escaped identifiers.
+ *
+ * @param  {string} selector  The selector containing legacy pseudo-elements.
+ * @return {string}           The selector with recognized pseudo-elements shortened.
+ */
+function normalizeLegacyPseudoElements (selector) {
+  const legacyPseudoElements = new Set(['before', 'after', 'first-letter', 'first-line']);
+  let normalized = '';
+  let index = 0;
+  while (index < selector.length) {
+    const character = selector[index];
+    if (character === '"' || character === '\'') {
+      const stringEndIndex = skipQuotedString(selector, index);
+      normalized += selector.slice(index, stringEndIndex);
+      index = stringEndIndex;
+      continue;
+    }
+    if (character === '[') {
+      const bracketEndIndex = skipBracketedGroup(selector, index);
+      normalized += selector.slice(index, bracketEndIndex);
+      index = bracketEndIndex;
+      continue;
+    }
+    if (character === '\\') {
+      normalized += selector.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (selector.startsWith('::', index)) {
+      const nameStartIndex = index + 2;
+      let nameEndIndex = nameStartIndex;
+      while (nameEndIndex < selector.length) {
+        const nameCharacterCode = selector.charCodeAt(nameEndIndex);
+        const isNameCharacter = (
+          (nameCharacterCode >= 48 && nameCharacterCode <= 57) ||
+          (nameCharacterCode >= 65 && nameCharacterCode <= 90) ||
+          (nameCharacterCode >= 97 && nameCharacterCode <= 122) ||
+          nameCharacterCode === 45 ||
+          nameCharacterCode === 92 ||
+          nameCharacterCode === 95 ||
+          nameCharacterCode >= 128
+        );
+        if (!isNameCharacter) {
+          break;
+        }
+        nameEndIndex++;
+      }
+      const pseudoElementName = selector.slice(nameStartIndex, nameEndIndex).toLowerCase();
+      if (legacyPseudoElements.has(pseudoElementName)) {
+        normalized += ':' + selector.slice(nameStartIndex, nameEndIndex);
+        index = nameEndIndex;
+        continue;
+      }
+    }
+    normalized += character;
+    index++;
+  }
+  return normalized;
 }
 
 /**
@@ -809,19 +871,34 @@ function stringifyRule (rule, context) {
             })
             .join(';');
           if (innerDeclarations) {
-            return ['@' + declaration.name + '{' + innerDeclarations + '}'];
+            return [{
+              isMarginBox: true,
+              text: '@' + declaration.name + '{' + innerDeclarations + '}'
+            }];
           }
           return [];
         }
         if (declaration.property) {
-          return [[unescapeIdent(declaration.property), ':', minifyValueForOutput(declaration)].join('')];
+          return [{
+            isMarginBox: false,
+            text: [unescapeIdent(declaration.property), ':', minifyValueForOutput(declaration)].join('')
+          }];
         }
         return [];
       });
     if (!parts.length) {
       return '';
     }
-    return '@page' + pageSeparator + selectorString + '{' + parts.join(';') + '}';
+    let pageBody = '';
+    let previousPartWasMarginBox = false;
+    for (const part of parts) {
+      if (pageBody && !previousPartWasMarginBox) {
+        pageBody += ';';
+      }
+      pageBody += part.text;
+      previousPartWasMarginBox = part.isMarginBox;
+    }
+    return '@page' + pageSeparator + selectorString + '{' + pageBody + '}';
   }
 
   if (rule.type === 'counter-style') {

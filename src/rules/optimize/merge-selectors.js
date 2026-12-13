@@ -3,7 +3,12 @@
  */
 
 import { deduplicateDeclarations } from '../../declarations/process.js';
-import { expandDecomposableIsSelector } from '../selectors.js';
+import { tokenizeCssValue } from '../../parser/tokenizer.js';
+import { minifyValue } from '../../value/minify.js';
+import {
+  canShareSelectorList,
+  expandDecomposableIsSelector
+} from '../selectors.js';
 import { isNestedRule } from '../walk.js';
 
 import { canFoldMediaIntoRule } from './at-rules.js';
@@ -13,8 +18,14 @@ import {
   isPropertyDeclaration
 } from './declaration-writes.js';
 import { createOverrideIndex } from './override-index.js';
-import { canMoveDeclarationsAheadOfNestedRules } from './reordering.js';
+import {
+  canMoveDeclarationsAheadOfNestedRules,
+  canMoveRuleAcrossRange,
+  createWriteIndex,
+  createWrittenPropertiesCache
+} from './reordering.js';
 import { normalizeSelector } from './selector-normalization.js';
+import { selectorsShareSpecificity } from './specificity.js';
 
 /**
  * Builds the key two rules must share to be considered the same selector.
@@ -292,6 +303,112 @@ function mergeSelectorRulePass (rules, mergeCaches) {
 }
 
 /**
+ * Combines selector lists while keeping the first spelling of each normalized
+ * selector.
+ *
+ * @param  {Array} firstSelectors   The selectors of the earlier rule.
+ * @param  {Array} secondSelectors  The selectors of the later rule.
+ * @return {Array}                  The unique selectors in their original order.
+ */
+function combineUniqueSelectors (firstSelectors, secondSelectors) {
+  const seenSelectors = new Set();
+  const combinedSelectors = [];
+  for (const selector of [...firstSelectors, ...secondSelectors]) {
+    const normalizedSelector = normalizeSelector(selector);
+    if (seenSelectors.has(normalizedSelector)) {
+      continue;
+    }
+    seenSelectors.add(normalizedSelector);
+    combinedSelectors.push(selector);
+  }
+  return combinedSelectors;
+}
+
+/**
+ * Builds an exact signature for a rule containing only property declarations.
+ * Minified values make equivalent authored spellings comparable, while
+ * declaration order and importance remain part of the signature.
+ *
+ * @param  {object}      rule  The style rule being compared.
+ * @return {string|null}       The declaration signature, or null for nested content or an empty body.
+ */
+function getPlainDeclarationSignature (rule) {
+  if (rule.type !== 'rule' || !rule.selectors?.length || !rule.declarations?.length) {
+    return null;
+  }
+  const signatureParts = [];
+  for (const declaration of rule.declarations) {
+    if (!isPropertyDeclaration(declaration)) {
+      return null;
+    }
+    const minifiedValue = minifyValue(declaration);
+    const valueTokens = tokenizeCssValue(minifiedValue);
+    const isOneNumericToken = (
+      valueTokens.length === 1 &&
+      ['dimension', 'number', 'percentage'].includes(valueTokens[0].type)
+    );
+    if (!isOneNumericToken) {
+      return null;
+    }
+    const importance = isImportantDeclaration(declaration) ? '!important' : '';
+    signatureParts.push(declaration.property + ':' + minifiedValue + importance);
+  }
+  return signatureParts.join(';');
+}
+
+/**
+ * Combines identical declaration rules when the later one can move next to the
+ * earlier one without crossing a rule that writes any of the same properties.
+ *
+ * @param  {Array} rules  The sibling entries to merge.
+ * @return {Array}        The entries with safely relocatable identical rules combined.
+ */
+function mergeIdenticalRulesAcrossIndependentRules (rules) {
+  let result = rules;
+  while (true) {
+    const writeIndex = createWriteIndex(result, createWrittenPropertiesCache());
+    const earlierRulesBySignature = new Map();
+    let didMerge = false;
+    for (let laterIndex = 0; laterIndex < result.length; laterIndex++) {
+      const laterRule = result[laterIndex];
+      const signature = getPlainDeclarationSignature(laterRule);
+      if (signature === null) {
+        continue;
+      }
+      const earlierIndexes = earlierRulesBySignature.get(signature) || [];
+      for (const earlierIndex of earlierIndexes) {
+        const earlierRule = result[earlierIndex];
+        const combinedSelectors = combineUniqueSelectors(earlierRule.selectors, laterRule.selectors);
+        const selectorsCanMerge = (
+          canShareSelectorList(earlierRule.selectors, laterRule.selectors) &&
+          selectorsShareSpecificity(combinedSelectors)
+        );
+        if (!selectorsCanMerge || !canMoveRuleAcrossRange(laterRule, writeIndex, earlierIndex, laterIndex, false)) {
+          continue;
+        }
+        const mergedRules = [...result];
+        mergedRules[earlierIndex] = {
+          ...earlierRule,
+          selectors: combinedSelectors
+        };
+        mergedRules.splice(laterIndex, 1);
+        result = mergedRules;
+        didMerge = true;
+        break;
+      }
+      if (didMerge) {
+        break;
+      }
+      earlierIndexes.push(laterIndex);
+      earlierRulesBySignature.set(signature, earlierIndexes);
+    }
+    if (!didMerge) {
+      return result;
+    }
+  }
+}
+
+/**
  * Reconsiders blocked pairs after merges relocate the rules that blocked them.
  * Each productive pass removes a rule, so this reaches a fixed point without
  * rerunning parsing or unrelated optimizations.
@@ -304,12 +421,18 @@ function mergeSelectorRules (rules) {
     profileByRule: new Map()
   };
   let previousRules = rules;
-  let mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
-  while (mergedRules.length < previousRules.length) {
-    previousRules = mergedRules;
-    mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
+  while (true) {
+    let mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
+    while (mergedRules.length < previousRules.length) {
+      previousRules = mergedRules;
+      mergedRules = mergeSelectorRulePass(previousRules, mergeCaches);
+    }
+    const mergedIdenticalRules = mergeIdenticalRulesAcrossIndependentRules(mergedRules);
+    if (mergedIdenticalRules.length === mergedRules.length) {
+      return mergedRules;
+    }
+    previousRules = mergedIdenticalRules;
   }
-  return mergedRules;
 }
 
 export {
