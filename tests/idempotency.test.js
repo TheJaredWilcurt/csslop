@@ -11,18 +11,15 @@ const __dirname = import.meta.dirname;
 
 const knownBad = [
   'blue-topaz-obsidian-v6.0.0.css',
-  'bootplus-v1.0.5.css',
   'carbon-v1.107.0.css',
   'css-diner-v0.0.0.css',
   'ff-ultima-v4.3.0.css',
   'finimalism-v12.0.0.css',
-  'firefox-uwp-style-v0.0.0.css',
   'fluentbird-v1.1.2.css',
   'foundation-v6.9.0.css',
   'github-dark-v6.3.0.css',
   'gitweb-theme-v0.0.0.css',
   'gumby-v2.6.4.css',
-  'missing-v1.3.0.css',
   'obsidian-colored-sidebar-v2.0.0.css',
   'patternfly-v6.5.2.css',
   'sapc-apca-v0.0.0.css',
@@ -30,7 +27,8 @@ const knownBad = [
   'stackicons-v1.13.0.css',
   'stacks-v2.8.6.css',
   'uswds-v3.13.0.css',
-  'wikipedia-dark-v3.7.9.css'
+  'wikipedia-dark-v3.7.9.css',
+  'zotero-dark-theme-v0.0.0.css'
 ];
 
 const onlyThese = [
