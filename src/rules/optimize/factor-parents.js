@@ -357,7 +357,22 @@ function collectViableParentCandidates (rule) {
 }
 
 /**
- * Counts the characters a selector list takes up once each selector is trimmed
+ * Counts the characters a single selector takes up once it is written. A
+ * leading `& ` is dropped when the rest of the selector holds no other `&`,
+ * since a nested selector without one already reads as a descendant of its
+ * parent.
+ *
+ * @param  {string} selector  The selector string.
+ * @return {number}           The number of characters the selector is written with.
+ */
+function measureWrittenSelectorCharacters (selector) {
+  const trimmed = selector.trim();
+  const isImpliedLeadingNesting = trimmed.startsWith('& ') && countNestingSelectors(trimmed) === 1;
+  return isImpliedLeadingNesting ? trimmed.length - 2 : trimmed.length;
+}
+
+/**
+ * Counts the characters a selector list takes up once each selector is written
  * and the selectors are joined with commas, without building the joined text.
  *
  * @param  {Array}  selectors  The selector strings.
@@ -370,7 +385,7 @@ function measureSelectorListCharacters (selectors) {
   // Every selector after the first is preceded by a comma
   let total = selectors.length - 1;
   for (const selector of selectors) {
-    total += selector.trim().length;
+    total += measureWrittenSelectorCharacters(selector);
   }
   return total;
 }

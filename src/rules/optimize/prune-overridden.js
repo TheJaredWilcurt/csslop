@@ -3,8 +3,11 @@
  */
 
 import {
+  collectWrittenLeafProperties,
   expandToOverridableProperties,
-  isImportantDeclaration
+  isImportantDeclaration,
+  isPropertyDeclaration,
+  propertySetsOverlap
 } from './declaration-writes.js';
 import { normalizeSelector } from './selector-normalization.js';
 
@@ -293,7 +296,100 @@ function removeOverriddenMultiSelectorProperties (rules) {
   return rules;
 }
 
+/**
+ * Reports whether a rule is a style rule made purely of property declarations,
+ * so each declaration applies to every selector of the rule exactly as written.
+ *
+ * @param  {object}  entry  An AST entry of the flat rule list.
+ * @return {boolean}        True when the entry is a declarations-only style rule with selectors.
+ */
+function isDeclarationOnlyRule (entry) {
+  return entry.type === 'rule' && Boolean(entry.selectors?.length) && (entry.declarations || []).every(isPropertyDeclaration);
+}
+
+/**
+ * Reports whether a declaration writes a property that any of the given
+ * leaf properties can override.
+ *
+ * @param  {object}  entry           An AST entry, such as a declaration or a whole rule.
+ * @param  {Set}     leafProperties  The leaf properties to check against.
+ * @return {boolean}                 True when the entry writes one of them.
+ */
+function writesOverridableProperty (entry, leafProperties) {
+  return propertySetsOverlap(collectWrittenLeafProperties([entry]), leafProperties);
+}
+
+/**
+ * Reports whether the nearest earlier rule that writes a declaration's property
+ * already gives a selector that same declaration. Any rule in between that
+ * writes the property, or any rule that is not purely declarations, could
+ * change the outcome, so it stops the search and the declaration is kept.
+ *
+ * @param  {Array}   rules        The flat list of AST rule nodes.
+ * @param  {number}  ruleIndex    The position of the rule holding the declaration.
+ * @param  {string}  selector     The selector the declaration applies to.
+ * @param  {object}  declaration  The declaration to test.
+ * @return {boolean}              True when an earlier rule already gives the selector the same declaration.
+ */
+function isSettledByEarlierRule (rules, ruleIndex, selector, declaration) {
+  const normalizedSelector = normalizeSelector(selector);
+  const declaredProperties = expandToOverridableProperties(declaration.property);
+  for (let earlierIndex = ruleIndex - 1; earlierIndex >= 0; earlierIndex--) {
+    const earlier = rules[earlierIndex];
+    if (!writesOverridableProperty(earlier, declaredProperties)) {
+      continue;
+    }
+    if (!isDeclarationOnlyRule(earlier) || !earlier.selectors.some((earlierSelector) => {
+      return normalizeSelector(earlierSelector) === normalizedSelector;
+    })) {
+      return false;
+    }
+    const writingDeclarations = earlier.declarations.filter((entry) => {
+      return writesOverridableProperty(entry, declaredProperties);
+    });
+    const finalWrite = writingDeclarations[writingDeclarations.length - 1];
+    return finalWrite.property === declaration.property && finalWrite.value === declaration.value;
+  }
+  return false;
+}
+
+/**
+ * Removes declarations that a style rule repeats from an earlier rule. A
+ * declaration is dropped when every selector of its rule already receives the
+ * same declaration from an earlier rule, with nothing in between that could
+ * change it. For example, `.c,.e,.f{height:6px}` followed by
+ * `.c,.e{height:6px;border:none}` leaves `.c,.e{border:none}`, since the
+ * `height` of the later rule adds nothing. A declaration is kept when an
+ * earlier declaration of the same rule writes its property, since removing it
+ * would expose that earlier value.
+ *
+ * @param  {Array} rules  The flat list of AST rule nodes.
+ * @return {Array}        The rules with their repeated declarations removed.
+ */
+function removeRepeatedDeclarations (rules) {
+  for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
+    const rule = rules[ruleIndex];
+    if (!isDeclarationOnlyRule(rule)) {
+      continue;
+    }
+    rule.declarations = rule.declarations.filter((declaration, declarationIndex) => {
+      const declaredProperties = expandToOverridableProperties(declaration.property);
+      const hasEarlierWriteWithinRule = rule.declarations.slice(0, declarationIndex).some((earlier) => {
+        return writesOverridableProperty(earlier, declaredProperties);
+      });
+      if (hasEarlierWriteWithinRule) {
+        return true;
+      }
+      return !rule.selectors.every((selector) => {
+        return isSettledByEarlierRule(rules, ruleIndex, selector, declaration);
+      });
+    });
+  }
+  return rules;
+}
+
 export {
   removeFullyOverriddenSelectors,
-  removeOverriddenMultiSelectorProperties
+  removeOverriddenMultiSelectorProperties,
+  removeRepeatedDeclarations
 };
