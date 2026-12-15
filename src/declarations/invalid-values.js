@@ -162,6 +162,23 @@ function hasDoubleImportant (value) {
 }
 
 /**
+ * Reports whether a raw value could minify into one flagged `!important`
+ * twice. Minifying never writes a `!` the value did not hold, other than by
+ * resolving an escape, so a value holding fewer than two `!` and no escape is
+ * settled without minifying it.
+ *
+ * @param  {string}  value  The raw CSS value.
+ * @return {boolean}        Whether the minified value needs checking.
+ */
+function mayHoldDoubleImportant (value) {
+  if (typeof value !== 'string' || value.includes('\\')) {
+    return true;
+  }
+  const firstMarkIndex = value.indexOf('!');
+  return firstMarkIndex !== -1 && value.includes('!', firstMarkIndex + 1);
+}
+
+/**
  * Checks whether a browser throws a style declaration away while parsing it:
  * a `quotes` value with an unpaired string, a value holding a color the
  * browser cannot read, or a value flagged `!important` twice. Such a
@@ -179,7 +196,7 @@ function isDiscardedByBrowser (declaration) {
   if (isIgnoredByBrowser(property, value)) {
     return true;
   }
-  return hasDoubleImportant(minifyValue(declaration));
+  return mayHoldDoubleImportant(value) && hasDoubleImportant(minifyValue(declaration));
 }
 
 /**
