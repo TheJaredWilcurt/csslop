@@ -290,12 +290,28 @@ function addSpecificity (first, second) {
  * which matches with the specificity of the strongest selector in that list, so
  * the list may only grow while every selector in it weighs the same.
  *
+ * Each selector is measured on its own, so a list combined from lists already
+ * seen reuses their measurements instead of measuring a new list, and the
+ * first selector weighing differently settles the answer. Measuring them apart
+ * also keeps a selector that ends in a backslash, such as the head `.d\` split
+ * off `.d\:bg-white`, from escaping the comma that joining the list would add.
+ *
  * @param  {Array}   selectors  The selector list the merged rule would carry.
  * @return {boolean}            Whether the nested blocks keep their current weight.
  */
 function selectorsShareSpecificity (selectors) {
-  const range = getRuleSpecificityRange(selectors);
-  return compareSpecificity(range.strongest, range.weakest) === 0;
+  let sharedSpecificity = null;
+  for (const selector of selectors) {
+    const range = getSpecificityRange(selector);
+    if (compareSpecificity(range.strongest, range.weakest) !== 0) {
+      return false;
+    }
+    sharedSpecificity = sharedSpecificity || range.strongest;
+    if (compareSpecificity(range.strongest, sharedSpecificity) !== 0) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export {

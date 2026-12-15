@@ -17,7 +17,8 @@ import {
 } from './declaration-writes.js';
 import {
   findFirstPositionAtLeast,
-  findLastIndexBefore
+  findLastIndexBefore,
+  removeSortedIndex
 } from './sorted-indexes.js';
 import {
   addSpecificity,
@@ -85,8 +86,9 @@ function createWrittenPropertiesCache () {
 function collectBarrierIndexes (entries) {
   const barrierIndexes = [];
   for (let index = 0; index < entries.length; index++) {
-    const type = entries[index].type;
-    if (type !== 'rule' && type !== 'comment') {
+    // An emptied slot holds nothing to cross
+    const type = entries[index]?.type;
+    if (type && type !== 'rule' && type !== 'comment') {
       barrierIndexes.push(index);
     }
   }
@@ -106,7 +108,7 @@ function indexPropertyWrites (entries, getWrittenProperties) {
   const writingIndexes = [];
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index];
-    if (entry.type !== 'rule') {
+    if (entry?.type !== 'rule') {
       continue;
     }
     const properties = getWrittenProperties(entry);
@@ -137,20 +139,38 @@ function indexPropertyWrites (entries, getWrittenProperties) {
  * anything, so the property writes are only indexed once they are first
  * needed.
  *
- * @param  {Array}                 entries               The sibling AST entries. They must not be mutated or reordered while the index is in use.
+ * An entry may be emptied out of its slot through `removeEntry`, which drops
+ * it from the index while every other index stays valid, so a pass removing
+ * entries one at a time never has to rebuild the index.
+ *
+ * @param  {Array}                 entries               The sibling AST entries. They must not be mutated or reordered while the index is in use, other than through `removeEntry`.
  * @param  {function(object): Set} getWrittenProperties  Returns the properties a rule writes.
- * @return {object}                                      The ascending `barrierIndexes`, and `getPropertyWrites`, which returns the `indexesByProperty` map and the `writingIndexes` of rules that write anything.
+ * @return {object}                                      The ascending `barrierIndexes`, `getPropertyWrites`, which returns the `indexesByProperty` map and the `writingIndexes` of rules that write anything, and `removeEntry`, which empties a slot.
  */
 function createWriteIndex (entries, getWrittenProperties) {
   let propertyWrites = null;
+  const barrierIndexes = collectBarrierIndexes(entries);
   return {
-    barrierIndexes: collectBarrierIndexes(entries),
+    barrierIndexes,
     boundsByRule: new WeakMap(),
     entries,
     getWrittenProperties,
     getPropertyWrites: function () {
       propertyWrites = propertyWrites || indexPropertyWrites(entries, getWrittenProperties);
       return propertyWrites;
+    },
+    removeEntry: function (index) {
+      const entry = entries[index];
+      entries[index] = null;
+      removeSortedIndex(barrierIndexes, index);
+      // Writes not indexed yet are indexed from the emptied slots once needed
+      if (!propertyWrites || entry?.type !== 'rule') {
+        return;
+      }
+      for (const property of getWrittenProperties(entry)) {
+        removeSortedIndex(propertyWrites.indexesByProperty.get(property), index);
+      }
+      removeSortedIndex(propertyWrites.writingIndexes, index);
     }
   };
 }

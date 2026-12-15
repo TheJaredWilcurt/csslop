@@ -3,8 +3,11 @@
  */
 
 import {
+  collectWrittenLeafProperties,
   expandToOverridableProperties,
-  isImportantDeclaration
+  isImportantDeclaration,
+  isPropertyDeclaration,
+  propertySetsOverlap
 } from './declaration-writes.js';
 import { normalizeSelector } from './selector-normalization.js';
 
@@ -87,6 +90,14 @@ function indexFinalCoveringRuleBySelector (rules) {
     if (!declarations.length) {
       return;
     }
+    // A coverage entry is never changed once made, so one per declaration is
+    // shared by every selector and leaf property the declaration covers
+    const coverages = declarations.map((declaration) => {
+      return {
+        important: isImportantDeclaration(declaration),
+        ruleIndex
+      };
+    });
     for (const selector of rule.selectors) {
       const normalizedSelector = normalizeSelector(selector);
       let coverageByProperty = coverageBySelector.get(normalizedSelector);
@@ -94,12 +105,11 @@ function indexFinalCoveringRuleBySelector (rules) {
         coverageByProperty = new Map();
         coverageBySelector.set(normalizedSelector, coverageByProperty);
       }
-      for (const declaration of declarations) {
-        const important = isImportantDeclaration(declaration);
+      declarations.forEach((declaration, declarationIndex) => {
         for (const leafProperty of expandToOverridableProperties(declaration.property)) {
-          coverageByProperty.set(leafProperty, { important, ruleIndex });
+          coverageByProperty.set(leafProperty, coverages[declarationIndex]);
         }
-      }
+      });
     }
   });
   return coverageBySelector;
@@ -293,7 +303,211 @@ function removeOverriddenMultiSelectorProperties (rules) {
   return rules;
 }
 
+/**
+ * Reports whether a rule is a style rule made purely of property declarations,
+ * so each declaration applies to every selector of the rule exactly as written.
+ *
+ * @param  {object}  entry  An AST entry of the flat rule list.
+ * @return {boolean}        True when the entry is a declarations-only style rule with selectors.
+ */
+function isDeclarationOnlyRule (entry) {
+  return entry.type === 'rule' && Boolean(entry.selectors?.length) && (entry.declarations || []).every(isPropertyDeclaration);
+}
+
+/**
+ * Reports whether a declaration writes a property that any of the given
+ * leaf properties can override.
+ *
+ * @param  {object}  entry           An AST entry, such as a declaration or a whole rule.
+ * @param  {Set}     leafProperties  The leaf properties to check against.
+ * @return {boolean}                 True when the entry writes one of them.
+ */
+function writesOverridableProperty (entry, leafProperties) {
+  return propertySetsOverlap(collectWrittenLeafProperties([entry]), leafProperties);
+}
+
+/**
+ * Creates an index of the last rule, among the rules a pass has settled so
+ * far, that writes each leaf property. Looking up the nearest earlier rule that
+ * writes a property then takes one lookup per leaf property, instead of
+ * rescanning and recollecting the writes of every earlier rule.
+ *
+ * @return {object} The empty index.
+ */
+function createLastWritingRuleIndex () {
+  return {
+    ruleIndexByLeafProperty: new Map(),
+    ruleIndexWritingAll: -1,
+    ruleIndexWritingAnything: -1
+  };
+}
+
+/**
+ * Records the leaf properties a settled rule writes, so it becomes the last
+ * writer of each. `all` resets every property, so a rule writing it is tracked
+ * apart, as is the last rule writing anything, which an `all` lookup needs.
+ *
+ * Rules are recorded in order, so each write simply replaces the one before,
+ * and the entries are walked the way `collectWrittenLeafProperties` walks them
+ * without collecting a set for every rule.
+ *
+ * @param {object} lastWritingRuleIndex  The index built by `createLastWritingRuleIndex`.
+ * @param {Array}  entries               The settled AST entries, or the body of one.
+ * @param {number} ruleIndex             The position of the settled entry in the rule list.
+ */
+function recordRuleWrites (lastWritingRuleIndex, entries, ruleIndex) {
+  for (const entry of entries) {
+    if (isPropertyDeclaration(entry)) {
+      for (const leafProperty of expandToOverridableProperties(entry.property)) {
+        lastWritingRuleIndex.ruleIndexByLeafProperty.set(leafProperty, ruleIndex);
+        lastWritingRuleIndex.ruleIndexWritingAnything = ruleIndex;
+        if (leafProperty === 'all') {
+          lastWritingRuleIndex.ruleIndexWritingAll = ruleIndex;
+        }
+      }
+    }
+    if (entry.declarations) {
+      recordRuleWrites(lastWritingRuleIndex, entry.declarations, ruleIndex);
+    }
+    if (entry.rules) {
+      recordRuleWrites(lastWritingRuleIndex, entry.rules, ruleIndex);
+    }
+  }
+}
+
+/**
+ * Finds the nearest settled rule that writes a property any of the given leaf
+ * properties can override, matching what `propertySetsOverlap` decides for
+ * each rule in turn.
+ *
+ * @param  {object} lastWritingRuleIndex  The index built by `createLastWritingRuleIndex`.
+ * @param  {Set}    leafProperties        The leaf properties to look up.
+ * @return {number}                       The position of that rule, or -1 when no settled rule writes one.
+ */
+function findLastWritingRuleIndex (lastWritingRuleIndex, leafProperties) {
+  if (!leafProperties.size) {
+    return -1;
+  }
+  if (leafProperties.has('all')) {
+    return lastWritingRuleIndex.ruleIndexWritingAnything;
+  }
+  let lastRuleIndex = lastWritingRuleIndex.ruleIndexWritingAll;
+  for (const leafProperty of leafProperties) {
+    const ruleIndex = lastWritingRuleIndex.ruleIndexByLeafProperty.get(leafProperty);
+    if (ruleIndex !== undefined && ruleIndex > lastRuleIndex) {
+      lastRuleIndex = ruleIndex;
+    }
+  }
+  return lastRuleIndex;
+}
+
+/**
+ * Reports whether the final declaration of a rule that writes any of the given
+ * leaf properties is the same declaration.
+ *
+ * @param  {object}  rule                The earlier declarations-only rule.
+ * @param  {object}  declaration         The declaration to compare against.
+ * @param  {Set}     declaredProperties  The leaf properties the declaration writes to.
+ * @return {boolean}                     True when the rule's final write of those properties is the same declaration.
+ */
+function endsWithSameWrite (rule, declaration, declaredProperties) {
+  for (let index = rule.declarations.length - 1; index >= 0; index--) {
+    const entry = rule.declarations[index];
+    if (writesOverridableProperty(entry, declaredProperties)) {
+      return entry.property === declaration.property && entry.value === declaration.value;
+    }
+  }
+  return false;
+}
+
+/**
+ * Reports whether the nearest earlier rule that writes a declaration's property
+ * already gives every selector of a rule that same declaration. Any rule in
+ * between that writes the property, or any rule that is not purely
+ * declarations, could change the outcome, so it stops the search and the
+ * declaration is kept.
+ *
+ * @param  {Array}   rules                 The flat list of AST rule nodes.
+ * @param  {object}  rule                  The rule holding the declaration.
+ * @param  {object}  declaration           The declaration to test.
+ * @param  {Set}     declaredProperties    The leaf properties the declaration writes to.
+ * @param  {object}  lastWritingRuleIndex  The index of the rules settled before this one.
+ * @return {boolean}                       True when an earlier rule already gives every selector the same declaration.
+ */
+function isSettledByEarlierRule (rules, rule, declaration, declaredProperties, lastWritingRuleIndex) {
+  const earlierIndex = findLastWritingRuleIndex(lastWritingRuleIndex, declaredProperties);
+  if (earlierIndex < 0) {
+    return false;
+  }
+  const earlier = rules[earlierIndex];
+  if (!isDeclarationOnlyRule(earlier) || !endsWithSameWrite(earlier, declaration, declaredProperties)) {
+    return false;
+  }
+  const earlierSelectors = new Set(earlier.selectors.map(normalizeSelector));
+  return rule.selectors.every((selector) => {
+    return earlierSelectors.has(normalizeSelector(selector));
+  });
+}
+
+/**
+ * Removes the declarations of a declarations-only rule that an earlier rule
+ * already gives every one of its selectors. A declaration is kept when an
+ * earlier declaration of the same rule writes its property, since removing it
+ * would expose that earlier value.
+ *
+ * @param  {Array}  rules                 The flat list of AST rule nodes.
+ * @param  {object} rule                  The rule whose declarations are filtered.
+ * @param  {object} lastWritingRuleIndex  The index of the rules settled before this one.
+ * @return {Array}                        The declarations of the rule that are kept.
+ */
+function removeDeclarationsSettledEarlier (rules, rule, lastWritingRuleIndex) {
+  const writtenWithinRule = new Set();
+  return rule.declarations.filter((declaration) => {
+    const declaredProperties = expandToOverridableProperties(declaration.property);
+    const hasEarlierWriteWithinRule = propertySetsOverlap(writtenWithinRule, declaredProperties);
+    for (const leafProperty of declaredProperties) {
+      writtenWithinRule.add(leafProperty);
+    }
+    if (hasEarlierWriteWithinRule) {
+      return true;
+    }
+    return !isSettledByEarlierRule(rules, rule, declaration, declaredProperties, lastWritingRuleIndex);
+  });
+}
+
+/**
+ * Removes declarations that a style rule repeats from an earlier rule. A
+ * declaration is dropped when every selector of its rule already receives the
+ * same declaration from an earlier rule, with nothing in between that could
+ * change it. For example, `.c,.e,.f{height:6px}` followed by
+ * `.c,.e{height:6px;border:none}` leaves `.c,.e{border:none}`, since the
+ * `height` of the later rule adds nothing. A declaration is kept when an
+ * earlier declaration of the same rule writes its property, since removing it
+ * would expose that earlier value.
+ *
+ * @param  {Array} rules  The flat list of AST rule nodes.
+ * @return {Array}        The rules with their repeated declarations removed.
+ */
+function removeRepeatedDeclarations (rules) {
+  // Each rule is settled before any later rule consults it, so recording its
+  // writes once it is settled keeps the index matching the rules before it
+  const lastWritingRuleIndex = createLastWritingRuleIndex();
+  for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
+    const rule = rules[ruleIndex];
+    if (isDeclarationOnlyRule(rule)) {
+      const keptDeclarations = removeDeclarationsSettledEarlier(rules, rule, lastWritingRuleIndex);
+      // An unchanged list is kept, so everything memoized for it stays valid
+      if (keptDeclarations.length !== rule.declarations.length) {
+        rule.declarations = keptDeclarations;
+      }
+    }
+    recordRuleWrites(lastWritingRuleIndex, [rule], ruleIndex);
+  }
+  return rules;
+}
+
 export {
   removeFullyOverriddenSelectors,
-  removeOverriddenMultiSelectorProperties
+  removeOverriddenMultiSelectorProperties,
+  removeRepeatedDeclarations
 };

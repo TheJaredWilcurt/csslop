@@ -25,6 +25,7 @@ import {
   createWrittenPropertiesCache
 } from './reordering.js';
 import { normalizeSelector } from './selector-normalization.js';
+import { removeSortedIndex } from './sorted-indexes.js';
 import { selectorsShareSpecificity } from './specificity.js';
 
 /**
@@ -355,6 +356,24 @@ function combineUniqueSelectors (firstSelectors, secondSelectors) {
 const NUMERIC_VALUE_TOKEN_TYPES = new Set(['dimension', 'number', 'percentage']);
 
 /**
+ * Reports whether a value could start with a numeric token: a number,
+ * percentage, or dimension always starts with a digit, a decimal point, or a
+ * sign. Any other value is settled without tokenizing it.
+ *
+ * @param  {string}  value  The minified CSS value.
+ * @return {boolean}        True when the value's first character can start a numeric token.
+ */
+function mayStartWithNumericToken (value) {
+  const firstCharacter = value.charAt(0);
+  return (
+    (firstCharacter >= '0' && firstCharacter <= '9') ||
+    firstCharacter === '.' ||
+    firstCharacter === '+' ||
+    firstCharacter === '-'
+  );
+}
+
+/**
  * Builds an exact signature for a body containing only property declarations.
  * Minified values make equivalent authored spellings comparable, while
  * declaration order and importance remain part of the signature.
@@ -369,6 +388,9 @@ function computePlainDeclarationSignature (declarations) {
       return null;
     }
     const minifiedValue = minifyValue(declaration);
+    if (!mayStartWithNumericToken(minifiedValue)) {
+      return null;
+    }
     const valueTokens = tokenizeCssValue(minifiedValue);
     const isOneNumericToken = (
       valueTokens.length === 1 &&
@@ -405,58 +427,110 @@ function getPlainDeclarationSignature (rule) {
 }
 
 /**
+ * Indexes the slots of every rule holding only plain declarations by their
+ * declaration signature, in ascending order, along with the signature of each
+ * slot, so a scan never looks a rule's signature up twice.
+ *
+ * @param  {Array}  slots  The sibling entries.
+ * @return {object}        The `signatureBySlot` array, holding null for slots without one, and the `slotsBySignature` map of declaration signature to the ascending slots of the rules sharing it.
+ */
+function indexSlotsBySignature (slots) {
+  const slotsBySignature = new Map();
+  const signatureBySlot = slots.map((rule, slot) => {
+    const signature = getPlainDeclarationSignature(rule);
+    if (signature === null) {
+      return null;
+    }
+    const signatureSlots = slotsBySignature.get(signature);
+    if (signatureSlots) {
+      signatureSlots.push(slot);
+    } else {
+      slotsBySignature.set(signature, [slot]);
+    }
+    return signature;
+  });
+  return {
+    signatureBySlot,
+    slotsBySignature
+  };
+}
+
+/**
+ * Finds the first earlier rule with the same declarations that a later rule
+ * can merge into: their combined selectors must share a list and specificity,
+ * and the later rule must move up to it without crossing a rule that writes
+ * any of the same properties.
+ *
+ * @param  {Array}  slots           The sibling entries, with emptied slots left as null.
+ * @param  {object} writeIndex      The index built by `createWriteIndex` for the slots.
+ * @param  {object} signatureIndex  The index built by `indexSlotsBySignature` for the slots.
+ * @param  {number} laterSlot       The slot of the later rule.
+ * @return {number}                 The slot of the earlier rule to merge into, or -1 when there is none.
+ */
+function findIdenticalRuleToMergeInto (slots, writeIndex, signatureIndex, laterSlot) {
+  const signature = signatureIndex.signatureBySlot[laterSlot];
+  if (signature === null) {
+    return -1;
+  }
+  const laterRule = slots[laterSlot];
+  for (const earlierSlot of signatureIndex.slotsBySignature.get(signature)) {
+    if (earlierSlot >= laterSlot) {
+      return -1;
+    }
+    const earlierRule = slots[earlierSlot];
+    const selectorsCanMerge = (
+      canShareSelectorList(earlierRule.selectors, laterRule.selectors) &&
+      selectorsShareSpecificity(combineUniqueSelectors(earlierRule.selectors, laterRule.selectors))
+    );
+    if (selectorsCanMerge && canMoveRuleAcrossRange(laterRule, writeIndex, earlierSlot, laterSlot, false)) {
+      return earlierSlot;
+    }
+  }
+  return -1;
+}
+
+/**
  * Combines identical declaration rules when the later one can move next to the
  * earlier one without crossing a rule that writes any of the same properties.
+ *
+ * A merged rule's slot is emptied rather than spliced out, so every slot and
+ * index stays valid. Nothing a merge changes sits before the earlier rule, so
+ * every pair ending before it still cannot merge, and the scan resumes at the
+ * earlier rule instead of starting over.
  *
  * @param  {Array} rules  The sibling entries to merge.
  * @return {Array}        The entries with safely relocatable identical rules combined.
  */
 function mergeIdenticalRulesAcrossIndependentRules (rules) {
-  let result = rules;
-  // A merge only ever replaces or removes a rule, so the properties a rule
-  // untouched by the merge writes stay valid for every rescan
-  const getWrittenProperties = createWrittenPropertiesCache();
-  while (true) {
-    const writeIndex = createWriteIndex(result, getWrittenProperties);
-    const earlierRulesBySignature = new Map();
-    let didMerge = false;
-    for (let laterIndex = 0; laterIndex < result.length; laterIndex++) {
-      const laterRule = result[laterIndex];
-      const signature = getPlainDeclarationSignature(laterRule);
-      if (signature === null) {
-        continue;
-      }
-      const earlierIndexes = earlierRulesBySignature.get(signature) || [];
-      for (const earlierIndex of earlierIndexes) {
-        const earlierRule = result[earlierIndex];
-        const combinedSelectors = combineUniqueSelectors(earlierRule.selectors, laterRule.selectors);
-        const selectorsCanMerge = (
-          canShareSelectorList(earlierRule.selectors, laterRule.selectors) &&
-          selectorsShareSpecificity(combinedSelectors)
-        );
-        if (!selectorsCanMerge || !canMoveRuleAcrossRange(laterRule, writeIndex, earlierIndex, laterIndex, false)) {
-          continue;
-        }
-        const mergedRules = [...result];
-        mergedRules[earlierIndex] = {
-          ...earlierRule,
-          selectors: combinedSelectors
-        };
-        mergedRules.splice(laterIndex, 1);
-        result = mergedRules;
-        didMerge = true;
-        break;
-      }
-      if (didMerge) {
-        break;
-      }
-      earlierIndexes.push(laterIndex);
-      earlierRulesBySignature.set(signature, earlierIndexes);
+  const slots = [...rules];
+  const writeIndex = createWriteIndex(slots, createWrittenPropertiesCache());
+  const signatureIndex = indexSlotsBySignature(slots);
+  let didMerge = false;
+  let laterSlot = 0;
+  while (laterSlot < slots.length) {
+    const earlierSlot = findIdenticalRuleToMergeInto(slots, writeIndex, signatureIndex, laterSlot);
+    if (earlierSlot < 0) {
+      laterSlot++;
+      continue;
     }
-    if (!didMerge) {
-      return result;
-    }
+    const laterRule = slots[laterSlot];
+    const earlierRule = slots[earlierSlot];
+    slots[earlierSlot] = {
+      ...earlierRule,
+      selectors: combineUniqueSelectors(earlierRule.selectors, laterRule.selectors)
+    };
+    removeSortedIndex(signatureIndex.slotsBySignature.get(signatureIndex.signatureBySlot[laterSlot]), laterSlot);
+    signatureIndex.signatureBySlot[laterSlot] = null;
+    writeIndex.removeEntry(laterSlot);
+    didMerge = true;
+    laterSlot = earlierSlot;
   }
+  if (!didMerge) {
+    return rules;
+  }
+  return slots.filter((slot) => {
+    return slot !== null;
+  });
 }
 
 /**

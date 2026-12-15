@@ -16,7 +16,8 @@ import {
 } from './nest-rules.js';
 import {
   canMoveDeclarationsAheadOfNestedRules,
-  canMoveRuleAcrossRange
+  canMoveRuleAcrossRange,
+  createWrittenPropertiesCache
 } from './reordering.js';
 import { normalizeSelector } from './selector-normalization.js';
 import { createSiblingIndex } from './sibling-index.js';
@@ -357,7 +358,22 @@ function collectViableParentCandidates (rule) {
 }
 
 /**
- * Counts the characters a selector list takes up once each selector is trimmed
+ * Counts the characters a single selector takes up once it is written. A
+ * leading `& ` is dropped when the rest of the selector holds no other `&`,
+ * since a nested selector without one already reads as a descendant of its
+ * parent.
+ *
+ * @param  {string} selector  The selector string.
+ * @return {number}           The number of characters the selector is written with.
+ */
+function measureWrittenSelectorCharacters (selector) {
+  const trimmed = selector.trim();
+  const isImpliedLeadingNesting = trimmed.startsWith('& ') && countNestingSelectors(trimmed) === 1;
+  return isImpliedLeadingNesting ? trimmed.length - 2 : trimmed.length;
+}
+
+/**
+ * Counts the characters a selector list takes up once each selector is written
  * and the selectors are joined with commas, without building the joined text.
  *
  * @param  {Array}  selectors  The selector strings.
@@ -370,7 +386,7 @@ function measureSelectorListCharacters (selectors) {
   // Every selector after the first is preceded by a comma
   let total = selectors.length - 1;
   for (const selector of selectors) {
-    total += selector.trim().length;
+    total += measureWrittenSelectorCharacters(selector);
   }
   return total;
 }
@@ -619,13 +635,14 @@ function couldShareParent (rules, startIndex, parentSelector, siblingIndex) {
  * selector list can join a run when every one of their selectors nests under
  * the parent.
  *
- * @param  {Array}   rules                  The flat AST rule nodes to factor.
- * @param  {boolean} allowTrailingCompound  True when the rules are children of a factored wrapper, whose `&`-relative selectors may share a trailing compound that can be factored out in turn.
- * @return {Array}                          A new array of rules with shared parent selectors factored into nesting wrappers.
+ * @param  {Array}                 rules                   The flat AST rule nodes to factor.
+ * @param  {boolean}               allowTrailingCompound   True when the rules are children of a factored wrapper, whose `&`-relative selectors may share a trailing compound that can be factored out in turn.
+ * @param  {function(object): Set} [getWrittenProperties]  Returns the properties a rule writes, shared by every pass over the same rules.
+ * @return {Array}                                         A new array of rules with shared parent selectors factored into nesting wrappers.
  */
-function factorCommonParentsPass (rules, allowTrailingCompound = false) {
+function factorCommonParentsPass (rules, allowTrailingCompound = false, getWrittenProperties = createWrittenPropertiesCache()) {
   const result = [];
-  const siblingIndex = createSiblingIndex(rules);
+  const siblingIndex = createSiblingIndex(rules, getWrittenProperties);
   let index = 0;
   while (index < rules.length) {
     const rule = rules[index];
@@ -705,29 +722,35 @@ function containsStyleRule (entries) {
  * Factors shared selector parents throughout a rule list and its nested rules,
  * repeating productive passes until the selector text stops shrinking.
  *
- * @param  {Array}   rules                  The AST entries to factor.
- * @param  {boolean} allowTrailingCompound  Whether nested trailing compounds may also be factored.
- * @return {Array}                          The rules with shared parents factored.
+ * @param  {Array}                 rules                  The AST entries to factor.
+ * @param  {boolean}               allowTrailingCompound  Whether nested trailing compounds may also be factored.
+ * @param  {function(object): Set} getWrittenProperties   Returns the properties a rule writes, shared by every pass over the same rules.
+ * @return {Array}                                        The rules with shared parents factored.
  */
-function factorCommonParentsAsWritten (rules, allowTrailingCompound) {
+function factorCommonParentsAsWritten (rules, allowTrailingCompound, getWrittenProperties) {
   const rulesWithFactoredBodies = rules.map((rule) => {
-    if (rule.type === 'rule' && rule.declarations) {
-      return {
-        ...rule,
-        declarations: factorCommonParents(rule.declarations, true)
-      };
+    if (rule.type !== 'rule' || !rule.declarations) {
+      return rule;
     }
-    return rule;
+    const factoredDeclarations = factorCommonParents(rule.declarations, true);
+    // A body left as it was keeps its rule, so everything memoized for the rule stays valid
+    if (factoredDeclarations === rule.declarations) {
+      return rule;
+    }
+    return {
+      ...rule,
+      declarations: factoredDeclarations
+    };
   });
   let currentRules = rulesWithFactoredBodies;
-  let factorizedRules = factorCommonParentsPass(currentRules, allowTrailingCompound);
+  let factorizedRules = factorCommonParentsPass(currentRules, allowTrailingCompound, getWrittenProperties);
   let previousLength = measureRuleCharacters(currentRules);
   let currentLength = measureRuleCharacters(factorizedRules);
 
   while (currentLength < previousLength) {
     currentRules = factorizedRules;
     previousLength = currentLength;
-    factorizedRules = factorCommonParentsPass(currentRules, allowTrailingCompound);
+    factorizedRules = factorCommonParentsPass(currentRules, allowTrailingCompound, getWrittenProperties);
     currentLength = measureRuleCharacters(factorizedRules);
   }
 
@@ -776,14 +799,17 @@ function distributeDecomposableIsRules (rules) {
 function factorCommonParents (rules, allowTrailingCompound = false) {
   // Most rule bodies only hold declarations, which leaves nothing to factor
   if (!containsStyleRule(rules)) {
-    return [...rules];
+    return rules;
   }
-  const factoredRules = factorCommonParentsAsWritten(rules, allowTrailingCompound);
+  // Factoring never changes a rule it is handed, only builds new ones, so
+  // what each rule writes is collected once for every pass over the list
+  const getWrittenProperties = createWrittenPropertiesCache();
+  const factoredRules = factorCommonParentsAsWritten(rules, allowTrailingCompound, getWrittenProperties);
   const distributedRules = distributeDecomposableIsRules(rules);
   if (!distributedRules) {
     return factoredRules;
   }
-  const factoredDistributedRules = factorCommonParentsAsWritten(distributedRules, allowTrailingCompound);
+  const factoredDistributedRules = factorCommonParentsAsWritten(distributedRules, allowTrailingCompound, getWrittenProperties);
   if (measureRuleCharacters(factoredDistributedRules) < measureRuleCharacters(factoredRules)) {
     return factoredDistributedRules;
   }

@@ -43,7 +43,25 @@ function findLastIndexBefore (sortedIndexes, beforeIndex) {
   return sortedIndexes[position - 1];
 }
 
+/**
+ * Removes an index from an ascending list of indexes in place, leaving the
+ * list as it was when the index is not in it.
+ *
+ * @param {Array<number>} [sortedIndexes]  The ascending indexes to remove from.
+ * @param {number}        index            The index to remove.
+ */
+function removeSortedIndex (sortedIndexes, index) {
+  if (!sortedIndexes) {
+    return;
+  }
+  const position = findFirstPositionAtLeast(sortedIndexes, index);
+  if (sortedIndexes[position] === index) {
+    sortedIndexes.splice(position, 1);
+  }
+}
+
 export {
   findFirstPositionAtLeast,
-  findLastIndexBefore
+  findLastIndexBefore,
+  removeSortedIndex
 };

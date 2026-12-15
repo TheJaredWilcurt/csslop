@@ -44,7 +44,8 @@ import {
 } from './nest-rules.js';
 import {
   removeFullyOverriddenSelectors,
-  removeOverriddenMultiSelectorProperties
+  removeOverriddenMultiSelectorProperties,
+  removeRepeatedDeclarations
 } from './prune-overridden.js';
 import { clearNormalizedSelectorCache } from './selector-normalization.js';
 import { clearNestingParentCache } from './selector-prefix-index.js';
@@ -241,6 +242,19 @@ function mergeByDeclarationsWithCheckpoint (rules) {
 }
 
 /**
+ * Prunes the rules after a merge has rewritten them. Merging can join a
+ * selector into a rule that a later rule overrides in full, or give a rule a
+ * declaration that an earlier rule already gives the same selectors, and the
+ * passes that prune before merging never see those.
+ *
+ * @param  {Array} rules  The sibling AST entries to prune.
+ * @return {Array}        The pruned sibling AST entries.
+ */
+function prunePostMergeRules (rules) {
+  return removeEmptyRules(removeFullyOverriddenSelectors(removeOverriddenMultiSelectorProperties(removeRepeatedDeclarations(rules))));
+}
+
+/**
  * The structural optimization pipeline, in the order the passes run. Only the
  * passes that may hold back a merge to keep a partial shorthand whole have a
  * `runWithCheckpoint`, which runs the pass and reports the rules it could run
@@ -335,6 +349,11 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
+      return prunePostMergeRules(rules);
+    }
+  },
+  {
+    run: function (rules) {
       return nestFlatRules(rules);
     }
   },
@@ -353,6 +372,11 @@ const OPTIMIZATION_PASSES = [
       return mergeByDeclarations(rules);
     },
     runWithCheckpoint: mergeByDeclarationsWithCheckpoint
+  },
+  {
+    run: function (rules) {
+      return prunePostMergeRules(rules);
+    }
   },
   {
     run: function (rules) {
