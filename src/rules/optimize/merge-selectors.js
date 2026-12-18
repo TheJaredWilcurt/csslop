@@ -21,11 +21,18 @@ import {
   canMoveDeclarationsAheadOfNestedRules,
   canMoveRuleAcrossRange,
   createWriteIndex,
-  createWrittenPropertiesCache
+  createWrittenPropertiesCache,
+  findLastBlockingIndex
 } from './reordering.js';
 import { normalizeSelector } from './selector-normalization.js';
-import { removeSortedIndex } from './sorted-indexes.js';
-import { selectorsShareSpecificity } from './specificity.js';
+import {
+  findFirstPositionAtLeast,
+  removeSortedIndex
+} from './sorted-indexes.js';
+import {
+  selectorListsShareSpecificity,
+  selectorsShareSpecificity
+} from './specificity.js';
 
 /**
  * Builds the key two rules must share to be considered the same selector.
@@ -270,29 +277,28 @@ function combineRuleBodies (earlierEntries, laterEntries) {
 function mergeSelectorRulePass (rules, mergeCaches) {
   // A rule merged at the later of the two positions moves to the end of the
   // output. Its old slot is emptied instead of spliced out so that every
-  // recorded position stays valid, and the position map locates that slot
-  // without searching the output.
+  // recorded position stays valid, and the position map locates the slot of
+  // the rule each selector key last kept without searching the output.
   const slots = [];
-  const positionByRule = new Map();
-  const selectorMap = new Map();
+  const positionBySelectorKey = new Map();
   const overrideIndex = createOverrideIndex(mergeCaches.profileByRule);
+  let emptiedSlotCount = 0;
   for (const rule of rules) {
     if (rule.type !== 'rule') {
       // A `@media` block is indexed, so a rule can still merge across it when nothing it writes is overridden there
       if (rule.type === 'media') {
         overrideIndex.recordRule(rule, slots.length);
-      } else if (rule.type !== 'comment' && selectorMap.size) {
-        // Clearing a map replaces its storage, so already empty maps are left alone
-        selectorMap.clear();
-        positionByRule.clear();
+      } else if (rule.type !== 'comment' && positionBySelectorKey.size) {
+        // Clearing a map replaces its storage, so an already empty map is left alone
+        positionBySelectorKey.clear();
       }
       slots.push(rule);
       continue;
     }
     const selectorKey = getSelectorKey(rule);
-    const existingRule = selectorKey && selectorMap.get(selectorKey);
-    if (existingRule) {
-      const existingPosition = positionByRule.get(existingRule);
+    const existingPosition = selectorKey ? positionBySelectorKey.get(selectorKey) : undefined;
+    if (existingPosition !== undefined) {
+      const existingRule = slots[existingPosition];
       const mergedPosition = slots.length;
       const placement = chooseMergePlacement(overrideIndex, existingRule, rule, existingPosition, mergedPosition, slots[existingPosition + 1]);
       if (placement) {
@@ -300,7 +306,8 @@ function mergeSelectorRulePass (rules, mergeCaches) {
         existingRule.declarations = deduplicateDeclarations(combineRuleBodies(existingRule.declarations, rule.declarations || []));
         if (placement === MERGE_AT_LATER_RULE) {
           slots[existingPosition] = null;
-          positionByRule.set(existingRule, mergedPosition);
+          emptiedSlotCount++;
+          positionBySelectorKey.set(selectorKey, mergedPosition);
           slots.push(existingRule);
           overrideIndex.recordRule(existingRule, mergedPosition);
         } else {
@@ -313,10 +320,12 @@ function mergeSelectorRulePass (rules, mergeCaches) {
         continue;
       }
     }
-    selectorMap.set(selectorKey, rule);
-    positionByRule.set(rule, slots.length);
+    positionBySelectorKey.set(selectorKey, slots.length);
     overrideIndex.recordRule(rule, slots.length);
     slots.push(rule);
+  }
+  if (!emptiedSlotCount) {
+    return slots;
   }
   return slots.filter((slot) => {
     return slot !== null;
@@ -417,6 +426,52 @@ function indexSlotsBySignature (slots) {
 }
 
 /**
+ * Reports whether the selectors of an earlier and a later rule with the same
+ * declarations can be combined: into a single list, with every selector of
+ * the combined list weighing the same.
+ *
+ * @param  {object}  earlierRule  The earlier rule.
+ * @param  {object}  laterRule    The later rule.
+ * @return {boolean}              True when the selectors can be combined.
+ */
+function canCombineIdenticalRuleSelectors (earlierRule, laterRule) {
+  if (!canShareSelectorList(earlierRule.selectors, laterRule.selectors)) {
+    return false;
+  }
+  // Two lists weighing the same throughout settle it without combining them
+  return (
+    selectorListsShareSpecificity(earlierRule.selectors, laterRule.selectors) ||
+    selectorsShareSpecificity(combineUniqueSelectors(earlierRule.selectors, laterRule.selectors))
+  );
+}
+
+/**
+ * Finds the first earlier rule sharing a later rule's declaration signature
+ * that the later rule can merge into, for rules that write nothing. Such
+ * rules are only ever blocked by a barrier, so every rule from the last
+ * barrier before the later rule on can move down to it.
+ *
+ * @param  {Array}         slots           The sibling entries, with emptied slots left as null.
+ * @param  {object}        writeIndex      The index built by `createWriteIndex` for the slots.
+ * @param  {Array<number>} signatureSlots  The ascending slots of the rules sharing the later rule's signature.
+ * @param  {number}        laterSlot       The slot of the later rule.
+ * @return {number}                        The slot of the earlier rule to merge into, or -1 when there is none.
+ */
+function findFirstMergeableNonWritingRule (slots, writeIndex, signatureSlots, laterSlot) {
+  const lastBlockingIndex = findLastBlockingIndex(slots[signatureSlots[0]], writeIndex, laterSlot);
+  for (let position = findFirstPositionAtLeast(signatureSlots, lastBlockingIndex); position < signatureSlots.length; position++) {
+    const earlierSlot = signatureSlots[position];
+    if (earlierSlot >= laterSlot) {
+      return -1;
+    }
+    if (canCombineIdenticalRuleSelectors(slots[earlierSlot], slots[laterSlot])) {
+      return earlierSlot;
+    }
+  }
+  return -1;
+}
+
+/**
  * Finds the first earlier rule with the same declarations that a later rule
  * can merge into: their combined selectors must share a list and specificity,
  * and the earlier rule must move down to the later one without crossing a rule
@@ -433,22 +488,23 @@ function findIdenticalRuleToMergeInto (slots, writeIndex, signatureIndex, laterS
   if (signature === null) {
     return -1;
   }
-  const laterRule = slots[laterSlot];
-  for (const earlierSlot of signatureIndex.slotsBySignature.get(signature)) {
-    if (earlierSlot >= laterSlot) {
-      return -1;
-    }
-    const earlierRule = slots[earlierSlot];
-    const combinedSelectors = combineUniqueSelectors(earlierRule.selectors, laterRule.selectors);
-    const selectorsCanMerge = (
-      canShareSelectorList(earlierRule.selectors, laterRule.selectors) &&
-      selectorsShareSpecificity(combinedSelectors)
-    );
-    if (selectorsCanMerge && canMoveRuleAcrossRange(earlierRule, writeIndex, earlierSlot, laterSlot, false)) {
-      return earlierSlot;
-    }
+  const signatureSlots = signatureIndex.slotsBySignature.get(signature);
+  const nearestPosition = findFirstPositionAtLeast(signatureSlots, laterSlot) - 1;
+  if (nearestPosition < 0) {
+    return -1;
   }
-  return -1;
+  const nearestSlot = signatureSlots[nearestPosition];
+  const nearestRule = slots[nearestSlot];
+  if (!writeIndex.getWrittenProperties(nearestRule).size) {
+    return findFirstMergeableNonWritingRule(slots, writeIndex, signatureSlots, laterSlot);
+  }
+  // Rules sharing a signature write the same properties, so the nearest one
+  // blocks every farther one from moving down, and is the only candidate
+  const canMerge = (
+    canCombineIdenticalRuleSelectors(nearestRule, slots[laterSlot]) &&
+    canMoveRuleAcrossRange(nearestRule, writeIndex, nearestSlot, laterSlot, false)
+  );
+  return canMerge ? nearestSlot : -1;
 }
 
 /**

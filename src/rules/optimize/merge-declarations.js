@@ -21,6 +21,7 @@ import {
 import {
   collectWrittenLeafProperties,
   expandToOverridableProperties,
+  getEntryWrittenLeafProperties,
   isPropertyDeclaration,
   propertySetsOverlap
 } from './declaration-writes.js';
@@ -343,6 +344,26 @@ const POSITIONAL_LONGHAND_LISTS = POSITIONAL_SHORTHAND_NAMES.map((shorthand) => 
 });
 
 /**
+ * Records the positional shorthands a rule declares that a later rule with the
+ * same selectors overrides one of the longhands of.
+ *
+ * @param {WeakMap<object, Set<string>>} foldableShorthands  The foldable shorthands of each rule, added to in place.
+ * @param {object}                       rule                The rule declaring the shorthands.
+ * @param {Array<string>}                declaredProperties  The properties the rule declares.
+ * @param {Set<string>}                  laterProperties     The properties the later rules with the same selectors declare.
+ */
+function recordFoldableShorthands (foldableShorthands, rule, declaredProperties, laterProperties) {
+  const shorthands = POSITIONAL_SHORTHAND_NAMES.filter((shorthand, shorthandIndex) => {
+    return declaredProperties.includes(shorthand) && POSITIONAL_LONGHAND_LISTS[shorthandIndex].some((longhand) => {
+      return laterProperties.has(longhand);
+    });
+  });
+  if (shorthands.length) {
+    foldableShorthands.set(rule, new Set(shorthands));
+  }
+}
+
+/**
  * Finds, for each rule of a list, the positional shorthands it declares that a
  * later rule with the same selectors overrides one of the longhands of.
  *
@@ -358,23 +379,20 @@ function findShorthandsFoldableAcrossRules (rules) {
       continue;
     }
     const selectorKey = getSelectorListKey(rule.selectors);
-    const laterProperties = laterPropertiesBySelectorKey.get(selectorKey) ?? new Set();
+    let laterProperties = laterPropertiesBySelectorKey.get(selectorKey);
     const declaredProperties = partitionRuleBody(rule.declarations).plainDeclarations.map((declaration) => {
       return declaration.property;
     });
-    const shorthands = POSITIONAL_SHORTHAND_NAMES.filter((shorthand, shorthandIndex) => {
-      return declaredProperties.includes(shorthand) && POSITIONAL_LONGHAND_LISTS[shorthandIndex].some((longhand) => {
-        return laterProperties.has(longhand);
-      });
-    });
-    if (shorthands.length) {
-      foldableShorthands.set(rule, new Set(shorthands));
+    if (laterProperties) {
+      recordFoldableShorthands(foldableShorthands, rule, declaredProperties, laterProperties);
+    } else {
+      laterProperties = new Set();
+      laterPropertiesBySelectorKey.set(selectorKey, laterProperties);
     }
-    const combinedProperties = new Set(laterProperties);
+    // Only earlier rules read the set from here on, so it grows in place
     for (const property of declaredProperties) {
-      combinedProperties.add(property);
+      laterProperties.add(property);
     }
-    laterPropertiesBySelectorKey.set(selectorKey, combinedProperties);
   }
   return foldableShorthands;
 }
@@ -1023,7 +1041,7 @@ function createFoldIndex () {
 function getFoldEntryWrites (foldIndex, entry) {
   let writtenProperties = foldIndex.writtenPropertiesByEntry.get(entry);
   if (!writtenProperties) {
-    writtenProperties = collectWrittenLeafProperties([entry]);
+    writtenProperties = getEntryWrittenLeafProperties(entry);
     foldIndex.writtenPropertiesByEntry.set(entry, writtenProperties);
   }
   return writtenProperties;

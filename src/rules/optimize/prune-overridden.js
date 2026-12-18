@@ -3,8 +3,8 @@
  */
 
 import {
-  collectWrittenLeafProperties,
   expandToOverridableProperties,
+  getEntryWrittenLeafProperties,
   isImportantDeclaration,
   isPropertyDeclaration,
   propertySetsOverlap
@@ -18,7 +18,7 @@ import { normalizeSelector } from './selector-normalization.js';
  * time, instead of rescanning and renormalizing every following rule.
  *
  * @param  {Array} rules  The flat list of AST rule nodes.
- * @return {Map}          Map of normalized selector to a map of property name to its last declaring rule index.
+ * @return {Map}          Map of normalized selector to the `lastRuleIndex` of the last rule declaring anything under it, and its `lastRuleIndexByProperty` map of property name to its last declaring rule index.
  */
 function indexLastDeclaringRuleBySelector (rules) {
   const lastRuleIndexBySelector = new Map();
@@ -36,13 +36,17 @@ function indexLastDeclaringRuleBySelector (rules) {
     }
     for (const selector of rule.selectors) {
       const normalizedSelector = normalizeSelector(selector);
-      let lastRuleIndexByProperty = lastRuleIndexBySelector.get(normalizedSelector);
-      if (!lastRuleIndexByProperty) {
-        lastRuleIndexByProperty = new Map();
-        lastRuleIndexBySelector.set(normalizedSelector, lastRuleIndexByProperty);
+      let selectorDeclarations = lastRuleIndexBySelector.get(normalizedSelector);
+      if (!selectorDeclarations) {
+        selectorDeclarations = {
+          lastRuleIndex: ruleIndex,
+          lastRuleIndexByProperty: new Map()
+        };
+        lastRuleIndexBySelector.set(normalizedSelector, selectorDeclarations);
       }
+      selectorDeclarations.lastRuleIndex = ruleIndex;
       for (const property of declaredProperties) {
-        lastRuleIndexByProperty.set(property, ruleIndex);
+        selectorDeclarations.lastRuleIndexByProperty.set(property, ruleIndex);
       }
     }
   });
@@ -62,8 +66,24 @@ function indexLastDeclaringRuleBySelector (rules) {
  * @return {boolean}                          True if a later rule overrides this selector+property.
  */
 function isSelectorPropertyOverriddenLater (lastRuleIndexBySelector, startIndex, selector, property) {
-  const lastRuleIndex = lastRuleIndexBySelector.get(selector)?.get(property);
+  const lastRuleIndex = lastRuleIndexBySelector.get(selector)?.lastRuleIndexByProperty.get(property);
   return lastRuleIndex !== undefined && lastRuleIndex > startIndex;
+}
+
+/**
+ * Reports whether a rule after a position declares anything under every one
+ * of a rule's selectors.
+ *
+ * @param  {Map}     lastRuleIndexBySelector  The index built by `indexLastDeclaringRuleBySelector`.
+ * @param  {Array}   selectors                The rule's selectors.
+ * @param  {number}  ruleIndex                The position of the rule.
+ * @return {boolean}                          True when every selector is declared under by a later rule.
+ */
+function isEverySelectorDeclaredLater (lastRuleIndexBySelector, selectors, ruleIndex) {
+  return selectors.every((selector) => {
+    const selectorDeclarations = lastRuleIndexBySelector.get(normalizeSelector(selector));
+    return Boolean(selectorDeclarations) && selectorDeclarations.lastRuleIndex > ruleIndex;
+  });
 }
 
 /**
@@ -75,8 +95,12 @@ function isSelectorPropertyOverriddenLater (lastRuleIndexBySelector, startIndex,
  * is consulted to answer "is every declaration this selector still gets from
  * the rule at position X re-declared later".
  *
+ * Each selector also remembers the position of the last rule covering anything
+ * under it, so a rule that no later rule covers any of its selectors in is
+ * passed over without checking its declarations.
+ *
  * @param  {Array} rules  The flat list of AST rule nodes.
- * @return {Map}          Map of normalized selector to a map of covered leaf property name to `{ ruleIndex, important }`.
+ * @return {Map}          Map of normalized selector to its `lastRuleIndex`, and its `coverageByProperty` map of covered leaf property name to `{ ruleIndex, important }`.
  */
 function indexFinalCoveringRuleBySelector (rules) {
   const coverageBySelector = new Map();
@@ -100,14 +124,18 @@ function indexFinalCoveringRuleBySelector (rules) {
     });
     for (const selector of rule.selectors) {
       const normalizedSelector = normalizeSelector(selector);
-      let coverageByProperty = coverageBySelector.get(normalizedSelector);
-      if (!coverageByProperty) {
-        coverageByProperty = new Map();
-        coverageBySelector.set(normalizedSelector, coverageByProperty);
+      let selectorCoverage = coverageBySelector.get(normalizedSelector);
+      if (!selectorCoverage) {
+        selectorCoverage = {
+          coverageByProperty: new Map(),
+          lastRuleIndex: ruleIndex
+        };
+        coverageBySelector.set(normalizedSelector, selectorCoverage);
       }
+      selectorCoverage.lastRuleIndex = ruleIndex;
       declarations.forEach((declaration, declarationIndex) => {
         for (const leafProperty of expandToOverridableProperties(declaration.property)) {
-          coverageByProperty.set(leafProperty, coverages[declarationIndex]);
+          selectorCoverage.coverageByProperty.set(leafProperty, coverages[declarationIndex]);
         }
       });
     }
@@ -142,6 +170,22 @@ function isDeclarationOverriddenLater (coverageByProperty, declaration, ruleInde
 }
 
 /**
+ * Reports whether a rule after a position covers anything under any of a
+ * rule's selectors. A rule with no such selector has nothing overridden later.
+ *
+ * @param  {Array}   selectors           The rule's selectors.
+ * @param  {Map}     coverageBySelector  The index built by `indexFinalCoveringRuleBySelector`.
+ * @param  {number}  ruleIndex           The position of the rule among the top-level rules.
+ * @return {boolean}                     True when a later rule covers something under one of the selectors.
+ */
+function isAnySelectorCoveredLater (selectors, coverageBySelector, ruleIndex) {
+  return selectors.some((selector) => {
+    const selectorCoverage = coverageBySelector.get(normalizeSelector(selector));
+    return Boolean(selectorCoverage) && selectorCoverage.lastRuleIndex > ruleIndex;
+  });
+}
+
+/**
  * Grouping at-rules whose rules only apply while their condition holds. A later
  * top-level rule applies in every case, so it overrides the rules inside these
  * blocks whenever it covers them.
@@ -170,7 +214,7 @@ function removeOverriddenSelectorsFromRule (rule, coverageBySelector, ruleIndex)
   const hasNestedContent = entries.some((entry) => {
     return entry.type !== 'declaration';
   });
-  if (hasNestedContent) {
+  if (hasNestedContent || !isAnySelectorCoveredLater(rule.selectors, coverageBySelector, ruleIndex)) {
     return;
   }
   const declarations = entries.filter((entry) => {
@@ -191,7 +235,7 @@ function removeOverriddenSelectorsFromRule (rule, coverageBySelector, ruleIndex)
     }
   }
   const keptSelectors = rule.selectors.filter((selector) => {
-    const coverageByProperty = coverageBySelector.get(normalizeSelector(selector));
+    const coverageByProperty = coverageBySelector.get(normalizeSelector(selector))?.coverageByProperty;
     if (!coverageByProperty) {
       return true;
     }
@@ -238,7 +282,8 @@ function removeFullyOverriddenSelectors (rules) {
   // coverage forward, so a single index built up front stays accurate.
   const coverageBySelector = indexFinalCoveringRuleBySelector(rules);
 
-  for (const [ruleIndex, entry] of rules.entries()) {
+  for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
+    const entry = rules[ruleIndex];
     if (CONDITIONAL_GROUPING_TYPES.has(entry.type)) {
       for (const nestedRule of entry.rules || []) {
         removeOverriddenSelectorsFromRule(nestedRule, coverageBySelector, ruleIndex);
@@ -268,6 +313,10 @@ function removeOverriddenMultiSelectorProperties (rules) {
   for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
     const rule = rules[ruleIndex];
     if (rule.type !== 'rule' || !rule.selectors || rule.selectors.length < 2) {
+      continue;
+    }
+    // A property is only removed when every selector declares it again later
+    if (!isEverySelectorDeclaredLater(lastRuleIndexBySelector, rule.selectors, ruleIndex)) {
       continue;
     }
     const normalizedSelectors = rule.selectors.map(normalizeSelector);
@@ -323,7 +372,7 @@ function isDeclarationOnlyRule (entry) {
  * @return {boolean}                 True when the entry writes one of them.
  */
 function writesOverridableProperty (entry, leafProperties) {
-  return propertySetsOverlap(collectWrittenLeafProperties([entry]), leafProperties);
+  return propertySetsOverlap(getEntryWrittenLeafProperties(entry), leafProperties);
 }
 
 /**

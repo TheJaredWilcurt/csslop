@@ -11,8 +11,8 @@ import {
 } from '../normalize.js';
 
 import {
-  collectWrittenLeafProperties,
   expandToOverridableProperties,
+  getEntryWrittenLeafProperties,
   isPropertyDeclaration,
   propertySetsOverlap
 } from './declaration-writes.js';
@@ -208,9 +208,9 @@ function isAlreadyInEffect (precedingEntries, declaration) {
   if (!isPropertyDeclaration(declaration)) {
     return false;
   }
-  const declaredLeaves = collectWrittenLeafProperties([declaration]);
+  const declaredLeaves = getEntryWrittenLeafProperties(declaration);
   const lastOverlapping = precedingEntries.findLast((entry) => {
-    return propertySetsOverlap(collectWrittenLeafProperties([entry]), declaredLeaves);
+    return propertySetsOverlap(getEntryWrittenLeafProperties(entry), declaredLeaves);
   });
   return Boolean(lastOverlapping) &&
     isPropertyDeclaration(lastOverlapping) &&
@@ -316,7 +316,7 @@ function createEntryWriteLookup () {
     writtenProperties: function (entry) {
       let writtenProperties = writtenPropertiesByEntry.get(entry);
       if (!writtenProperties) {
-        writtenProperties = collectWrittenLeafProperties([entry]);
+        writtenProperties = getEntryWrittenLeafProperties(entry);
         writtenPropertiesByEntry.set(entry, writtenProperties);
       }
       return writtenProperties;

@@ -382,6 +382,31 @@ function isWrittenAfter (survivors, position, property) {
 }
 
 /**
+ * Reports whether deduplicating a rule's declarations would keep every one of
+ * them. Only an entry without a property name, a property declared more than
+ * once, or a vendor-prefixed property can ever be dropped, so a rule without
+ * any of them is kept whole.
+ *
+ * @param  {Array}   declarations  The declarations of a single rule, in source order.
+ * @return {boolean}               True when deduplication would keep every declaration.
+ */
+function hasNothingToDeduplicate (declarations) {
+  const seenProperties = new Set();
+  for (const declaration of declarations) {
+    if (isNestedRule(declaration)) {
+      continue;
+    }
+    const propertyName = declaration.property;
+    const isVendorPrefixed = Boolean(propertyName) && propertyName.startsWith('-') && !propertyName.startsWith('--');
+    if (!propertyName || isVendorPrefixed || seenProperties.has(propertyName)) {
+      return false;
+    }
+    seenProperties.add(propertyName);
+  }
+  return true;
+}
+
+/**
  * Removes declarations that a later declaration for the same property makes
  * redundant, including vendor-prefixed duplicates, while keeping intentional
  * fallbacks for values that use modern syntax.
@@ -390,6 +415,10 @@ function isWrittenAfter (survivors, position, property) {
  * @return {Array}               The surviving declarations, in source order.
  */
 function deduplicateDeclarations (declarations) {
+  // An unchanged list is kept, so everything memoized for it stays valid
+  if (hasNothingToDeduplicate(declarations)) {
+    return declarations;
+  }
   const survivors = createSurvivingDeclarations();
 
   for (const declaration of declarations) {
@@ -687,8 +716,6 @@ function mergeLonghandsIntoShorthands (declarations, context) {
 
   while (builtShorthand) {
     builtShorthand = false;
-    const replacedProperties = new Set();
-    const builtEntries = [];
     // Every shorthand asks the same questions of the same declarations, so the
     // set of declared properties is gathered once per pass rather than rescanned
     // for each of the dozens of shorthand families.
@@ -696,6 +723,11 @@ function mergeLonghandsIntoShorthands (declarations, context) {
     // Most rules declare none of a given shorthand's longhands, so those
     // shorthands are skipped before any of their merge checks run.
     const candidateShorthands = collectCandidateShorthands(declaredProperties);
+    if (!candidateShorthands.size) {
+      break;
+    }
+    const replacedProperties = new Set();
+    const builtEntries = [];
 
     for (const [shorthand, longhands] of SHORTHAND_ENTRIES) {
       if (!candidateShorthands.has(shorthand) || declaredProperties.has(shorthand)) {

@@ -6,14 +6,14 @@ import { findTopLevelDelimiter } from '../../parser/source-search.js';
 import { isWhitespaceCharacter } from '../../utilities.js';
 
 import {
-  collectWrittenLeafProperties,
+  getEntryWrittenLeafProperties,
   propertySetsOverlap
 } from './declaration-writes.js';
 import {
   boundPlainRuleSpecificity,
   boundsAlwaysOutrank,
   createWrittenPropertiesCache,
-  findLastBlockingIndex
+  findLastBlockingIndexAbove
 } from './reordering.js';
 import { createSiblingIndex } from './sibling-index.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
@@ -274,8 +274,7 @@ function findNestingParent (emittedRules, indexBySelector, childSelector) {
  * @return {boolean}               True when no crossed sibling contests a property the rule writes.
  */
 function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
-  const movingProperties = collectWrittenLeafProperties([rule]);
-  const siblingProperties = new Set();
+  const movingProperties = getEntryWrittenLeafProperties(rule);
   // The moving rule's bounds do not change while the siblings are scanned
   let movingBounds;
   for (let index = parentIndex + 1; index < emittedRules.length; index++) {
@@ -283,9 +282,7 @@ function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
     if (sibling.type === 'comment') {
       continue;
     }
-    siblingProperties.clear();
-    collectWrittenLeafProperties([sibling], siblingProperties);
-    if (!propertySetsOverlap(movingProperties, siblingProperties)) {
+    if (!propertySetsOverlap(movingProperties, getEntryWrittenLeafProperties(sibling))) {
       continue;
     }
     movingBounds = movingBounds === undefined ? boundPlainRuleSpecificity(rule) : movingBounds;
@@ -302,15 +299,44 @@ function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
 }
 
 /**
- * Reports whether an entry of a parent's rule body is a nested rule with the
- * same selectors and declarations as a rule about to be nested under it.
+ * Reports whether two selector lists hold the same selectors in the same
+ * order, treating two missing lists as the same.
  *
- * @param  {object}  declaration  An entry of the parent's rule body.
- * @param  {object}  nestedRule   The rule about to be nested, with selectors relative to the parent.
- * @return {boolean}              True when the entry is an identical nested rule.
+ * @param  {Array}   [firstSelectors]   The first selector list.
+ * @param  {Array}   [secondSelectors]  The second selector list.
+ * @return {boolean}                    True when the lists are the same.
  */
-function isIdenticalNestedRule (declaration, nestedRule) {
-  return declaration.type === 'rule' && JSON.stringify([declaration.selectors, declaration.declarations]) === JSON.stringify([nestedRule.selectors, nestedRule.declarations]);
+function haveSameSelectors (firstSelectors, secondSelectors) {
+  if (!firstSelectors || !secondSelectors) {
+    return firstSelectors === secondSelectors;
+  }
+  return (
+    firstSelectors.length === secondSelectors.length &&
+    firstSelectors.every((selector, index) => {
+      return selector === secondSelectors[index];
+    })
+  );
+}
+
+/**
+ * Creates a check for whether an entry of a parent's rule body is a nested
+ * rule with the same selectors and declarations as a rule about to be nested
+ * under it. The declarations are only compared, by their JSON form, for an
+ * entry with the same selectors, and the rule's own JSON form is only built
+ * once.
+ *
+ * @param  {object}                    nestedRule  The rule about to be nested, with selectors relative to the parent.
+ * @return {function(object): boolean}             Returns true for an entry that is an identical nested rule.
+ */
+function createIdenticalNestedRuleCheck (nestedRule) {
+  let nestedDeclarationsContent = null;
+  return (declaration) => {
+    if (declaration.type !== 'rule' || !haveSameSelectors(declaration.selectors, nestedRule.selectors)) {
+      return false;
+    }
+    nestedDeclarationsContent ??= JSON.stringify([nestedRule.declarations]);
+    return JSON.stringify([declaration.declarations]) === nestedDeclarationsContent;
+  };
 }
 
 /**
@@ -323,9 +349,10 @@ function isIdenticalNestedRule (declaration, nestedRule) {
  * @param {object} nestedRule  The rule to nest, with selectors relative to the parent.
  */
 function appendNestedRule (parentRule, nestedRule) {
+  const isIdenticalNestedRule = createIdenticalNestedRuleCheck(nestedRule);
   parentRule.declarations = [
     ...(parentRule.declarations || []).filter((declaration) => {
-      return !isIdenticalNestedRule(declaration, nestedRule);
+      return !isIdenticalNestedRule(declaration);
     }),
     nestedRule
   ];
@@ -371,7 +398,8 @@ function findEarliestNestableChildIndex (rules, parentIndex, siblingIndex) {
     return -1;
   }
   const matchNestedSelector = createNestedSelectorMatcher(parentSelector);
-  const lastBlockingIndex = findLastBlockingIndex(parentRule, siblingIndex.writeIndex, parentIndex);
+  // No sibling before the earliest candidate can matter
+  const lastBlockingIndex = findLastBlockingIndexAbove(parentRule, siblingIndex.writeIndex, candidateIndexes[0] - 1, parentIndex);
   for (
     let position = findFirstPositionAtLeast(candidateIndexes, lastBlockingIndex + 1);
     position < candidateIndexes.length && candidateIndexes[position] < parentIndex;

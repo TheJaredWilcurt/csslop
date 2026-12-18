@@ -140,9 +140,27 @@ function collectWrittenLeafProperties (entries, writtenProperties = new Set()) {
 }
 
 /**
+ * Reports whether a set holds any property of another set, walking the
+ * searched set and looking each property up in the other.
+ *
+ * @param  {Set}     lookedUpSet  The set each property is looked up in.
+ * @param  {Set}     searchedSet  The set whose properties are walked.
+ * @return {boolean}              True when the sets share a property.
+ */
+function setHasAnyOf (lookedUpSet, searchedSet) {
+  for (const property of searchedSet) {
+    if (lookedUpSet.has(property)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Reports whether two sets of written leaf properties share a property. Only a
  * shared property can make the order of two groups of rules change the cascade.
- * `all` resets every property, so it shares one with any property at all.
+ * `all` resets every property, so it shares one with any property at all. The
+ * smaller set is walked, looking each property up in the larger one.
  *
  * @param  {Set}     firstProperties   The leaf properties written by the first group.
  * @param  {Set}     secondProperties  The leaf properties written by the second group.
@@ -152,21 +170,99 @@ function propertySetsOverlap (firstProperties, secondProperties) {
   if (firstProperties.has('all') || secondProperties.has('all')) {
     return firstProperties.size > 0 && secondProperties.size > 0;
   }
-  const [searchedSet, lookedUpSet] = firstProperties.size <= secondProperties.size ?
-    [firstProperties, secondProperties] :
-    [secondProperties, firstProperties];
-  for (const property of searchedSet) {
-    if (lookedUpSet.has(property)) {
-      return true;
+  if (firstProperties.size > secondProperties.size) {
+    return setHasAnyOf(firstProperties, secondProperties);
+  }
+  return setHasAnyOf(secondProperties, firstProperties);
+}
+
+/**
+ * The leaf properties written by each rule body holding nothing but
+ * declarations. Passes replace a rule's declaration list rather than changing
+ * it in place, and the properties a declaration writes never change, so the
+ * properties stay valid for as long as the list lives, across every pass. A
+ * body holding nested rules is left out, since a nested rule's own body may be
+ * replaced while the list holding it stays the same.
+ *
+ * @type {WeakMap<Array, Set<string>>}
+ */
+const writtenLeafPropertiesByPlainBody = new WeakMap();
+
+/**
+ * Reports whether an AST entry is a declaration or a comment, which the
+ * optimization passes never change in place, unlike a rule or block whose
+ * body they may replace.
+ *
+ * @param  {object}  entry  The AST entry.
+ * @return {boolean}        True when the entry is a declaration or a comment.
+ */
+function isUnchangingEntry (entry) {
+  return entry.type === 'declaration' || entry.type === 'comment';
+}
+
+/**
+ * Reports whether every entry of a rule body is a declaration or a comment,
+ * with no nested rule or block whose own body could change.
+ *
+ * @param  {Array}   entries  The entries of the rule body.
+ * @return {boolean}          True when the body holds no nested entries.
+ */
+function holdsOnlyDeclarations (entries) {
+  for (const entry of entries) {
+    if (!isUnchangingEntry(entry)) {
+      return false;
     }
   }
-  return false;
+  return true;
+}
+
+/**
+ * Returns every leaf property a rule body writes, as
+ * `collectWrittenLeafProperties` collects them, reusing the properties of a
+ * body holding only declarations that was already collected. The returned set
+ * may be shared, so it must not be changed.
+ *
+ * @param  {Array} entries  The entries of the rule body.
+ * @return {Set}            The leaf property names written anywhere within the entries.
+ */
+function getBodyWrittenLeafProperties (entries) {
+  let writtenProperties = writtenLeafPropertiesByPlainBody.get(entries);
+  if (!writtenProperties) {
+    writtenProperties = collectWrittenLeafProperties(entries);
+    if (holdsOnlyDeclarations(entries)) {
+      writtenLeafPropertiesByPlainBody.set(entries, writtenProperties);
+    }
+  }
+  return writtenProperties;
+}
+
+/**
+ * Returns every leaf property a single AST entry writes, as
+ * `collectWrittenLeafProperties` collects them for a list holding only that
+ * entry, without building a list and a set for a lone declaration. The
+ * returned set may be shared, so it must not be changed.
+ *
+ * @param  {object} entry  The AST entry, such as a declaration or a whole rule.
+ * @return {Set}           The leaf property names written anywhere within the entry.
+ */
+function getEntryWrittenLeafProperties (entry) {
+  if (entry.declarations && !entry.rules) {
+    return getBodyWrittenLeafProperties(entry.declarations);
+  }
+  if (isPropertyDeclaration(entry) && !entry.rules) {
+    return expandToOverridableProperties(entry.property);
+  }
+  return collectWrittenLeafProperties([entry]);
 }
 
 export {
   collectWrittenLeafProperties,
   expandToOverridableProperties,
+  getBodyWrittenLeafProperties,
+  getEntryWrittenLeafProperties,
+  holdsOnlyDeclarations,
   isImportantDeclaration,
   isPropertyDeclaration,
+  isUnchangingEntry,
   propertySetsOverlap
 };

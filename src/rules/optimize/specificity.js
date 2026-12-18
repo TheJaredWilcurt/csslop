@@ -170,6 +170,7 @@ let specificityRangeBySelectors = new WeakMap();
 function clearSpecificityCache () {
   specificityRangeCache.clear();
   specificityRangeBySelectors = new WeakMap();
+  uniformSpecificityBySelectors = new WeakMap();
 }
 
 /**
@@ -300,18 +301,70 @@ function addSpecificity (first, second) {
  * @return {boolean}            Whether the nested blocks keep their current weight.
  */
 function selectorsShareSpecificity (selectors) {
+  return !selectors.length || Boolean(computeUniformSpecificity(selectors));
+}
+
+/**
+ * The specificity every selector of each selector array seen during the
+ * current stylesheet weighs, or null when they weigh differently. Passes
+ * replace a rule's selectors with a new array rather than changing the array
+ * in place, so an answer stays valid for as long as its array lives.
+ *
+ * @type {WeakMap<Array, Array|null>}
+ */
+let uniformSpecificityBySelectors = new WeakMap();
+
+/**
+ * Finds the specificity every selector of a list weighs, measuring each
+ * selector on its own the way `selectorsShareSpecificity` does.
+ *
+ * @param  {Array}      selectors  The selector strings.
+ * @return {Array|null}            The shared [ids, classes, types] tuple, or null when the selectors weigh differently or there are none.
+ */
+function computeUniformSpecificity (selectors) {
   let sharedSpecificity = null;
   for (const selector of selectors) {
     const range = getSpecificityRange(selector);
     if (compareSpecificity(range.strongest, range.weakest) !== 0) {
-      return false;
+      return null;
     }
     sharedSpecificity = sharedSpecificity || range.strongest;
     if (compareSpecificity(range.strongest, sharedSpecificity) !== 0) {
-      return false;
+      return null;
     }
   }
-  return true;
+  return sharedSpecificity;
+}
+
+/**
+ * Returns the specificity every selector of a list weighs, measuring the list
+ * the first time its array is asked about.
+ *
+ * @param  {Array}      selectors  The selector strings.
+ * @return {Array|null}            The shared [ids, classes, types] tuple, or null when the selectors weigh differently or there are none.
+ */
+function getUniformSpecificity (selectors) {
+  let uniformSpecificity = uniformSpecificityBySelectors.get(selectors);
+  if (uniformSpecificity === undefined) {
+    uniformSpecificity = computeUniformSpecificity(selectors);
+    uniformSpecificityBySelectors.set(selectors, uniformSpecificity);
+  }
+  return uniformSpecificity;
+}
+
+/**
+ * Reports whether every selector of two lists weighs the same. Any list
+ * combined from the selectors of both then shares that weight too, which lets
+ * a caller skip combining them when this holds.
+ *
+ * @param  {Array}   firstSelectors   The selectors of the first list.
+ * @param  {Array}   secondSelectors  The selectors of the second list.
+ * @return {boolean}                  True when every selector of both lists weighs the same.
+ */
+function selectorListsShareSpecificity (firstSelectors, secondSelectors) {
+  const firstSpecificity = getUniformSpecificity(firstSelectors);
+  const secondSpecificity = getUniformSpecificity(secondSelectors);
+  return Boolean(firstSpecificity) && Boolean(secondSpecificity) && compareSpecificity(firstSpecificity, secondSpecificity) === 0;
 }
 
 export {
@@ -322,5 +375,6 @@ export {
   maximumRuleSpecificity,
   maxSelectorSpecificity,
   minimumRuleSpecificity,
+  selectorListsShareSpecificity,
   selectorsShareSpecificity
 };
