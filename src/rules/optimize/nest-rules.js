@@ -29,6 +29,16 @@ import { findFirstPositionAtLeast } from './sorted-indexes.js';
 const LEADING_COMBINATOR_PATTERN = /^\s*([>+~])\s*(.+)$/;
 
 /**
+ * Matches a child selector remainder that continues the parent's last compound
+ * selector with a class, id, or attribute selector. The `.x` left over from
+ * `.a.x` after the parent `.a` is removed is one such remainder, which nests as
+ * `&.x`.
+ *
+ * @type {RegExp}
+ */
+const COMPOUND_CONTINUATION_PATTERN = /^[.#[]/;
+
+/**
  * Expresses the part of a child selector that follows its parent as the
  * selector it would be once nested inside that parent.
  *
@@ -39,7 +49,7 @@ function nestSelectorRemainder (remainder) {
   if (!remainder) {
     return '&';
   }
-  if (remainder.startsWith(':')) {
+  if (remainder.startsWith(':') || COMPOUND_CONTINUATION_PATTERN.test(remainder)) {
     return '&' + remainder;
   }
   const combinatorMatch = remainder.match(LEADING_COMBINATOR_PATTERN);
@@ -70,6 +80,27 @@ function createNestedSelectorMatcher (parentSelector) {
     }
     return nestSelectorRemainder(child.slice(parent.length));
   };
+}
+
+/**
+ * Reports whether a rule's selectors share a parent that nesting could factor
+ * out, such as `.a` for `.a .b,.a .d`, so the rule is worth keeping in place
+ * next to the rules it nests with. A list of fewer than two selectors never
+ * does, since it has nothing to share.
+ *
+ * @param  {Array<string>} selectors  The selectors of the rule.
+ * @return {boolean}                  True when every selector nests under one shared parent.
+ */
+function selectorsShareNestingParent (selectors) {
+  if (selectors.length < 2) {
+    return false;
+  }
+  return [...collectCandidateParentSelectors(selectors[0].trim())].some((candidateParent) => {
+    const matchNestedSelector = createNestedSelectorMatcher(candidateParent);
+    return selectors.every((selector) => {
+      return matchNestedSelector(selector.trim()) !== null;
+    });
+  });
 }
 
 /**
@@ -271,6 +302,36 @@ function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
 }
 
 /**
+ * Reports whether an entry of a parent's rule body is a nested rule with the
+ * same selectors and declarations as a rule about to be nested under it.
+ *
+ * @param  {object}  declaration  An entry of the parent's rule body.
+ * @param  {object}  nestedRule   The rule about to be nested, with selectors relative to the parent.
+ * @return {boolean}              True when the entry is an identical nested rule.
+ */
+function isIdenticalNestedRule (declaration, nestedRule) {
+  return declaration.type === 'rule' && JSON.stringify([declaration.selectors, declaration.declarations]) === JSON.stringify([nestedRule.selectors, nestedRule.declarations]);
+}
+
+/**
+ * Appends a rule as the last nested rule of a parent. An identical nested rule
+ * the parent already holds is dropped first: the appended copy comes later in
+ * the cascade, so it overrides every declaration the dropped copy makes, and
+ * the dropped copy changes nothing.
+ *
+ * @param {object} parentRule  The parent rule, whose declarations are replaced.
+ * @param {object} nestedRule  The rule to nest, with selectors relative to the parent.
+ */
+function appendNestedRule (parentRule, nestedRule) {
+  parentRule.declarations = [
+    ...(parentRule.declarations || []).filter((declaration) => {
+      return !isIdenticalNestedRule(declaration, nestedRule);
+    }),
+    nestedRule
+  ];
+}
+
+/**
  * Checks whether every selector of a rule extends a parent selector, so the
  * rule would nest under that parent as a distinct child. A selector identical
  * to the parent would only nest as a bare `&`, and treating it as a child lets
@@ -444,14 +505,10 @@ function nestFlatRules (rules) {
       const childSelector = rule.selectors[0].trim();
       const nesting = findNestingParent(result, indexBySelector, childSelector);
       if (nesting && canNestAcrossLaterSiblings(result, nesting.parentIndex, rule)) {
-        const parentRule = result[nesting.parentIndex];
         // The declaration lists are only ever replaced, never changed in
         // place, so the memoized facts about a list stay valid as it passes
         // from one pass to the next
-        parentRule.declarations = [
-          ...(parentRule.declarations || []),
-          { ...rule, selectors: [nesting.nestedSelector] }
-        ];
+        appendNestedRule(result[nesting.parentIndex], { ...rule, selectors: [nesting.nestedSelector] });
         continue;
       }
       indexBySelector.set(childSelector, result.length);
@@ -479,11 +536,7 @@ function nestFlatRules (rules) {
       }
 
       if (canNestAll && commonParentIndex !== null && canNestAcrossLaterSiblings(result, commonParentIndex, rule)) {
-        const parentRule = result[commonParentIndex];
-        parentRule.declarations = [
-          ...(parentRule.declarations || []),
-          { ...rule, selectors: nestedSelectors }
-        ];
+        appendNestedRule(result[commonParentIndex], { ...rule, selectors: nestedSelectors });
         continue;
       }
 
@@ -513,5 +566,6 @@ export {
   createNestedSelectorMatcher,
   isSelectorWhitespace,
   nestFlatRules,
-  placeNestedRulesInList
+  placeNestedRulesInList,
+  selectorsShareNestingParent
 };

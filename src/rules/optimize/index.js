@@ -420,6 +420,11 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
+      return nestFlatRules(rules);
+    }
+  },
+  {
+    run: function (rules) {
       rules.forEach(factorSelectorBranches);
       return mergeIdenticalNestedRules(rules);
     }

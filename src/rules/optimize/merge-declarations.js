@@ -28,10 +28,7 @@ import {
   createIdSet,
   createInterner
 } from './id-sets.js';
-import {
-  collectCandidateParentSelectors,
-  createNestedSelectorMatcher
-} from './nest-rules.js';
+import { selectorsShareNestingParent } from './nest-rules.js';
 import { normalizeSelector } from './selector-normalization.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
 import { selectorsShareSpecificity } from './specificity.js';
@@ -449,14 +446,18 @@ const PARTIAL_MERGE_LEAF_LISTS = new Map(PARTIAL_MERGE_SHORTHANDS.map((shorthand
  * being written as a partial shorthand it can be written as now. A partial
  * shorthand resets the longhands it leaves out, so once a moved longhand is
  * stated in the shared rule instead, the shorthand written from what remains
- * would cancel that value. Moving a shorthand that a later rule could fold its
- * longhands into counts as well, since the fold is lost along with it.
+ * would cancel that value. A shorthand is not lost when the rule the
+ * declarations move into, `keepingRule`, can write that shorthand itself, since
+ * the merged rule keeps every longhand it needs. Moving a shorthand that a later
+ * rule could fold its longhands into counts as well, since the fold is lost
+ * along with it.
  *
  * @param  {object}  rule             The rule the declarations would move out of.
  * @param  {Set}     movedProperties  The property names that would move out of the rule.
+ * @param  {Set}     keptProperties   The property names the rule the moved declarations join already declares.
  * @return {boolean}                  True when a partial or foldable shorthand the rule has would be lost.
  */
-function movingBreaksPartialShorthand (rule, movedProperties) {
+function movingBreaksPartialShorthand (rule, movedProperties, keptProperties) {
   const declaredProperties = getDeclaredProperties(rule);
   const movedLeaves = new Set();
   for (const property of movedProperties) {
@@ -465,7 +466,7 @@ function movingBreaksPartialShorthand (rule, movedProperties) {
     }
   }
   for (const shorthand of PARTIAL_MERGE_SHORTHANDS) {
-    if (!canBuildPartialShorthand(shorthand, declaredProperties)) {
+    if (!canBuildPartialShorthand(shorthand, declaredProperties) || canBuildPartialShorthand(shorthand, keptProperties)) {
       continue;
     }
     const breaksShorthand = PARTIAL_MERGE_LEAF_LISTS.get(shorthand).some((leafProperty) => {
@@ -485,10 +486,11 @@ function movingBreaksPartialShorthand (rule, movedProperties) {
  *
  * @param  {object}  rule             The rule the declarations would move out of.
  * @param  {Set}     movedProperties  The property names that would move out of the rule.
+ * @param  {Set}     keptProperties   The property names the rule the moved declarations join already declares.
  * @return {boolean}                  True when the merge is held back.
  */
-function holdsBackPartialShorthandMerge (rule, movedProperties) {
-  if (!partialShorthandGuard.enforced || !movingBreaksPartialShorthand(rule, movedProperties)) {
+function holdsBackPartialShorthandMerge (rule, movedProperties, keptProperties) {
+  if (!partialShorthandGuard.enforced || !movingBreaksPartialShorthand(rule, movedProperties, keptProperties)) {
     return false;
   }
   recordHeldBackPartialShorthandMerge();
@@ -525,7 +527,7 @@ function isRestatedBy (declarations, laterDeclarationByProperty) {
 function paysForRepeatedSelectors (foldedRules, originalRules) {
   return (
     calculateRunSize(foldedRules) <= calculateRunSize(originalRules) ||
-    hasSharedNestingParent(foldedRules[0])
+    selectorsShareNestingParent(foldedRules[0].selectors || [])
   );
 }
 
@@ -585,7 +587,7 @@ function mergeRuleIntoPredecessor (previousRule, rule) {
       return declaration.property;
     })
   );
-  if (holdsBackPartialShorthandMerge(rule, restatedProperties)) {
+  if (holdsBackPartialShorthandMerge(rule, restatedProperties, getDeclaredProperties(previousRule))) {
     return null;
   }
   const remainingDeclarations = currentBody.plainDeclarations.filter((declaration) => {
@@ -814,7 +816,7 @@ function buildFirstRuleMerge (adjacentRules) {
     restatedDeclarations.push(...restatedInRule);
     if (holdsBackPartialShorthandMerge(rule, new Set(restatedInRule.map((declaration) => {
       return declaration.property;
-    })))) {
+    })), getDeclaredProperties(adjacentRules[0]))) {
       return null;
     }
 
@@ -852,10 +854,13 @@ function buildSharedDeclarationMerge (adjacentRules, commonProps) {
   if (remainingDeclarationOverlapsShared(declarationSplits)) {
     return null;
   }
+  const mergedProperties = new Set(declarationSplits[0].sharedDeclarations.map((declaration) => {
+    return declaration.property;
+  }));
   const movesPartialShorthandAway = adjacentRules.some((rule, ruleIndex) => {
     return holdsBackPartialShorthandMerge(rule, new Set(declarationSplits[ruleIndex].sharedDeclarations.map((declaration) => {
       return declaration.property;
-    })));
+    })), mergedProperties);
   });
   if (movesPartialShorthandAway) {
     return null;
@@ -982,26 +987,6 @@ function mergeAdjacentRuleRun (adjacentRules) {
 }
 
 /**
- * Reports whether a rule's selectors share a parent that nesting could factor
- * out, such as `.a` for `.a .b,.a .d`, so the rule is worth keeping in place
- * next to the rules it nests with.
- *
- * @param  {object}  rule  The AST rule node.
- * @return {boolean}       True when every selector of the rule nests under one shared parent.
- */
-function hasSharedNestingParent (rule) {
-  if (!rule.selectors || rule.selectors.length < 2) {
-    return false;
-  }
-  return [...collectCandidateParentSelectors(rule.selectors[0].trim())].some((candidateParent) => {
-    const matchNestedSelector = createNestedSelectorMatcher(candidateParent);
-    return rule.selectors.every((selector) => {
-      return matchNestedSelector(selector.trim()) !== null;
-    });
-  });
-}
-
-/**
  * Creates the index `foldIntoRestatingRule` uses to find, without walking back
  * through every earlier rule, the one earlier rule a rule could be folded into.
  * Entries must be recorded as they are added to the merged rules, and recorded
@@ -1056,7 +1041,7 @@ function recordNestableRule (foldIndex, rule, index) {
   const { nestableIndexes } = foldIndex;
   const position = findFirstPositionAtLeast(nestableIndexes, index);
   const wasNestable = nestableIndexes[position] === index;
-  const isNestable = hasSharedNestingParent(rule);
+  const isNestable = selectorsShareNestingParent(rule.selectors || []);
   if (isNestable && !wasNestable) {
     nestableIndexes.splice(position, 0, index);
   } else if (!isNestable && wasNestable) {
