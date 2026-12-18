@@ -550,6 +550,29 @@ function keepsParentDeclarationsInCascadeOrder (run, parentSelector) {
 }
 
 /**
+ * Collects the entries from a start index up to the last selected index that
+ * were not selected themselves, which are the entries a run leaves behind.
+ *
+ * @param  {Array}         rules            The sibling AST entries.
+ * @param  {number}        startIndex       The index the run starts at.
+ * @param  {Array<number>} selectedIndexes  The ascending indexes of the selected entries.
+ * @return {Array}                          The entries left between the selected ones.
+ */
+function collectEntriesBetweenSelected (rules, startIndex, selectedIndexes) {
+  const retainedEntries = [];
+  let selectedPosition = 0;
+  const end = selectedIndexes.length ? selectedIndexes[selectedIndexes.length - 1] : startIndex - 1;
+  for (let index = startIndex; index <= end; index++) {
+    if (selectedIndexes[selectedPosition] === index) {
+      selectedPosition++;
+      continue;
+    }
+    retainedEntries.push(rules[index]);
+  }
+  return retainedEntries;
+}
+
+/**
  * Collects the run of consecutive sibling rules, starting at a given index,
  * whose selectors can all nest under a candidate parent. Comments never affect
  * the cascade, so they are passed over instead of ending the run, while any
@@ -572,7 +595,7 @@ function collectSiblingRun (rules, startIndex, parentSelector, siblingIndex) {
   const barrierPosition = findFirstPositionAtLeast(writeIndex.barrierIndexes, startIndex);
   const barrierIndex = writeIndex.barrierIndexes[barrierPosition] ?? rules.length;
   const run = [];
-  const selectedIndexes = new Set();
+  const selectedIndexes = [];
   let lastSelectedIndex = startIndex - 1;
 
   for (
@@ -586,16 +609,14 @@ function collectSiblingRun (rules, startIndex, parentSelector, siblingIndex) {
     // A rule that repeats the parent selector itself is only combined where no crossed rule overrides it, whatever their specificity
     const repeatsParentSelector = nestedSelectors?.includes('&');
     if (nestedSelectors && canMoveRuleAcrossRange(sibling, writeIndex, lastSelectedIndex, siblingPosition, !repeatsParentSelector)) {
-      selectedIndexes.add(siblingPosition);
+      selectedIndexes.push(siblingPosition);
       lastSelectedIndex = siblingPosition;
       run.push({ sibling, nestedSelectors });
     }
   }
 
   const end = lastSelectedIndex + 1;
-  const retainedEntries = rules.slice(startIndex, end).filter((entry, relativeIndex) => {
-    return !selectedIndexes.has(startIndex + relativeIndex);
-  });
+  const retainedEntries = collectEntriesBetweenSelected(rules, startIndex, selectedIndexes);
   return { end, retainedEntries, run };
 }
 

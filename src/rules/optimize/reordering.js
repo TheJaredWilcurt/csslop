@@ -11,7 +11,8 @@ import { isNestedRule } from '../walk.js';
 
 import {
   collectWrittenLeafProperties,
-  expandToOverridableProperties,
+  getBodyWrittenLeafProperties,
+  getEntryWrittenLeafProperties,
   isImportantDeclaration,
   propertySetsOverlap
 } from './declaration-writes.js';
@@ -28,32 +29,11 @@ import {
 } from './specificity.js';
 
 /**
- * Collects every property written by a list of declarations and nested rules.
+ * An empty set of written properties, for a rule without a body.
  *
- * @param  {Array} entries       The declaration or rule entries to inspect.
- * @param  {Set}   [properties]  The set the properties are added to.
- * @return {Set}                 The expanded properties written by the entries.
+ * @type {Set<string>}
  */
-function collectWrittenProperties (entries, properties = new Set()) {
-  for (const entry of entries || []) {
-    if (entry.type === 'declaration' && entry.property) {
-      if (entry.property === 'all') {
-        properties.add('all');
-      } else {
-        for (const property of expandToOverridableProperties(entry.property)) {
-          properties.add(property);
-        }
-      }
-    }
-    if (entry.declarations) {
-      collectWrittenProperties(entry.declarations, properties);
-    }
-    if (entry.rules) {
-      collectWrittenProperties(entry.rules, properties);
-    }
-  }
-  return properties;
-}
+const NO_WRITTEN_PROPERTIES = new Set();
 
 /**
  * Builds a lookup that remembers the properties each rule's body writes,
@@ -68,12 +48,21 @@ function createWrittenPropertiesCache () {
   return (rule) => {
     let properties = propertiesByRule.get(rule);
     if (!properties) {
-      properties = collectWrittenProperties(rule.declarations);
+      properties = rule.declarations ? getBodyWrittenLeafProperties(rule.declarations) : NO_WRITTEN_PROPERTIES;
       propertiesByRule.set(rule, properties);
     }
     return properties;
   };
 }
+
+/**
+ * The most siblings a move check scans directly, walking back from the end of
+ * the crossed range, before it falls back to the index of property writes,
+ * once the index is built or the scans have used up their budget.
+ *
+ * @type {number}
+ */
+const DIRECT_SCAN_LIMIT = 64;
 
 /**
  * Collects the ascending indexes of the siblings that can never be crossed at
@@ -145,16 +134,25 @@ function indexPropertyWrites (entries, getWrittenProperties) {
  *
  * @param  {Array}                 entries               The sibling AST entries. They must not be mutated or reordered while the index is in use, other than through `removeEntry`.
  * @param  {function(object): Set} getWrittenProperties  Returns the properties a rule writes.
- * @return {object}                                      The ascending `barrierIndexes`, `getPropertyWrites`, which returns the `indexesByProperty` map and the `writingIndexes` of rules that write anything, and `removeEntry`, which empties a slot.
+ * @return {object}                                      The ascending `barrierIndexes`, `getPropertyWrites`, which returns the `indexesByProperty` map and the `writingIndexes` of rules that write anything, `getDirectScanLimit` and `spendDirectScan`, which pace how many siblings move checks scan directly, and `removeEntry`, which empties a slot.
  */
 function createWriteIndex (entries, getWrittenProperties) {
   let propertyWrites = null;
+  // Until the writes are indexed, scanning as many siblings in all as there
+  // are entries still costs less than indexing every write of every entry
+  let unindexedScanBudget = entries.length;
   const barrierIndexes = collectBarrierIndexes(entries);
   return {
     barrierIndexes,
     boundsByRule: new WeakMap(),
     entries,
     getWrittenProperties,
+    getDirectScanLimit: function () {
+      return propertyWrites ? DIRECT_SCAN_LIMIT : Math.max(DIRECT_SCAN_LIMIT, unindexedScanBudget);
+    },
+    spendDirectScan: function (scannedCount) {
+      unindexedScanBudget -= scannedCount;
+    },
     getPropertyWrites: function () {
       propertyWrites = propertyWrites || indexPropertyWrites(entries, getWrittenProperties);
       return propertyWrites;
@@ -365,9 +363,83 @@ function findLastBlockingIndex (movingRule, writeIndex, beforeIndex, passesOutra
   return lastBlockingIndex;
 }
 
+
+/**
+ * Reports whether a sibling blocks a rule from moving across it, the way
+ * `findLastBlockingIndex` decides: an emptied slot or a comment never blocks,
+ * any other entry that is not a rule always does, and a rule blocks when the
+ * two write a property in common. When outranked siblings are passed over, a
+ * rule that always outranks the moving one does not block it, unless either
+ * of the two writes `all`.
+ *
+ * @param  {object}      move        The moving rule's `rule`, `properties`, and `bounds`, which are bounded the first time they are needed.
+ * @param  {object|null} entry       The sibling entry, or null for an emptied slot.
+ * @param  {object}      writeIndex  The index built by `createWriteIndex` for the siblings.
+ * @return {boolean}                 True when the sibling blocks the move.
+ */
+function blocksMovingRule (move, entry, writeIndex) {
+  if (!entry || entry.type === 'comment') {
+    return false;
+  }
+  if (entry.type !== 'rule') {
+    return true;
+  }
+  const siblingProperties = writeIndex.getWrittenProperties(entry);
+  if (!propertySetsOverlap(move.properties, siblingProperties)) {
+    return false;
+  }
+  if (!move.passesOutrankedSiblings || move.properties.has('all') || siblingProperties.has('all')) {
+    return true;
+  }
+  if (move.bounds === undefined) {
+    move.bounds = findWriteIndexRuleBounds(writeIndex, move.rule);
+  }
+  return !boundsAlwaysOutrank(findWriteIndexRuleBounds(writeIndex, entry), move.bounds);
+}
+
+/**
+ * Finds the last sibling between two indexes that a rule could not move
+ * across, the way `findLastBlockingIndex` does. The siblings are first
+ * scanned directly, walking back
+ * from the end of the range, since a blocking sibling is nearly always found
+ * within a few steps, long before indexing every property write would pay
+ * off. Only a range longer than `DIRECT_SCAN_LIMIT` with no blocking sibling
+ * near its end is looked up in the index.
+ *
+ * @param  {object}  movingRule                 The rule that would move.
+ * @param  {object}  writeIndex                 The index built by `createWriteIndex` for the siblings.
+ * @param  {number}  floorIndex                 The exclusive start of the range searched, below which no sibling matters.
+ * @param  {number}  beforeIndex                The exclusive end of the range searched backwards.
+ * @param  {boolean} [passesOutrankedSiblings]  Whether siblings that always outrank the moving rule are passed over.
+ * @return {number}                             The index of the last blocking sibling in the range, or `floorIndex` when nothing in it blocks the move.
+ */
+function findLastBlockingIndexAbove (movingRule, writeIndex, floorIndex, beforeIndex, passesOutrankedSiblings = false) {
+  const move = {
+    bounds: undefined,
+    passesOutrankedSiblings,
+    properties: writeIndex.getWrittenProperties(movingRule),
+    rule: movingRule
+  };
+  const scanEnd = Math.max(floorIndex, beforeIndex - 1 - writeIndex.getDirectScanLimit());
+  for (let index = beforeIndex - 1; index > scanEnd; index--) {
+    if (blocksMovingRule(move, writeIndex.entries[index], writeIndex)) {
+      writeIndex.spendDirectScan(beforeIndex - index);
+      return index;
+    }
+  }
+  writeIndex.spendDirectScan(beforeIndex - 1 - scanEnd);
+  if (scanEnd === floorIndex) {
+    return floorIndex;
+  }
+  return Math.max(floorIndex, findLastBlockingIndex(movingRule, writeIndex, beforeIndex, passesOutrankedSiblings));
+}
+
 /**
  * Checks whether a rule can move across every sibling strictly between two
- * indexes, leaving their property writes in the same cascade order.
+ * indexes, leaving their property writes in the same cascade order. The
+ * siblings nearest the end of the range are scanned directly first, and the
+ * index of property writes is only built for a long range that scan leaves
+ * undecided.
  *
  * @param  {object}  movingRule               The rule that would move.
  * @param  {object}  writeIndex               The index built by `createWriteIndex` for the siblings.
@@ -380,7 +452,7 @@ function canMoveRuleAcrossRange (movingRule, writeIndex, afterIndex, beforeIndex
   if (beforeIndex - afterIndex < 2) {
     return true;
   }
-  return findLastBlockingIndex(movingRule, writeIndex, beforeIndex, passesOutrankedSiblings) <= afterIndex;
+  return findLastBlockingIndexAbove(movingRule, writeIndex, afterIndex, beforeIndex, passesOutrankedSiblings) === afterIndex;
 }
 
 /**
@@ -398,7 +470,7 @@ function canMoveRuleAcrossRange (movingRule, writeIndex, afterIndex, beforeIndex
  * @return {boolean}                  True when moving the declarations ahead of the entry could change the cascade.
  */
 function contestsParentDeclarations (nestedEntry, movedProperties, parentSelectors) {
-  if (!propertySetsOverlap(movedProperties, collectWrittenLeafProperties([nestedEntry]))) {
+  if (!propertySetsOverlap(movedProperties, getEntryWrittenLeafProperties(nestedEntry))) {
     return false;
   }
   if (nestedEntry.type !== 'rule') {
@@ -453,5 +525,6 @@ export {
   canMoveRuleAcrossRange,
   createWriteIndex,
   createWrittenPropertiesCache,
-  findLastBlockingIndex
+  findLastBlockingIndex,
+  findLastBlockingIndexAbove
 };

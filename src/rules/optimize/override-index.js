@@ -102,6 +102,77 @@ function buildRuleWriteProfile (rule) {
 }
 
 /**
+ * The write profile of each style rule whose body holds nothing but
+ * declarations, by the rule's declaration list, along with the selector list
+ * it was built for. Passes replace a rule's declaration and selector lists
+ * rather than changing them in place, so a profile stays valid for as long as
+ * both lists live, and a rule handed to many merges skips building it again.
+ * A shared profile is never changed, since a rule that absorbs another works
+ * on a copy of its own.
+ *
+ * @type {WeakMap<Array, {selectors: Array, profile: RuleWriteProfile}>}
+ */
+const sharedProfileByDeclarations = new WeakMap();
+
+/**
+ * Reports whether a rule's write profile depends on nothing but its selector
+ * and declaration lists, which holds for a style rule without any nested rule
+ * or block, whose own body could change while the lists stay the same.
+ *
+ * @param  {object}  rule  The AST rule node.
+ * @return {boolean}       True when the profile can be shared by the rule's lists.
+ */
+function hasShareableWriteProfile (rule) {
+  if (rule.type !== 'rule' || !rule.declarations || rule.rules) {
+    return false;
+  }
+  for (const declaration of rule.declarations) {
+    if (declaration.type === 'rule') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns a rule's write profile, reusing the profile already built for the
+ * same selector and declaration lists when the rule holds only declarations.
+ *
+ * @param  {object}           rule  The AST rule node.
+ * @return {RuleWriteProfile}       The rule's write profile, which must not be changed.
+ */
+function getSharedWriteProfile (rule) {
+  const sharedEntry = sharedProfileByDeclarations.get(rule.declarations);
+  if (sharedEntry && sharedEntry.selectors === rule.selectors) {
+    return sharedEntry.profile;
+  }
+  const profile = buildRuleWriteProfile(rule);
+  if (hasShareableWriteProfile(rule)) {
+    sharedProfileByDeclarations.set(rule.declarations, {
+      selectors: rule.selectors,
+      profile
+    });
+  }
+  return profile;
+}
+
+/**
+ * Copies a write profile, so the copy can absorb further writes without
+ * changing a profile shared with other rules.
+ *
+ * @param  {RuleWriteProfile} profile  The profile to copy.
+ * @return {RuleWriteProfile}          A copy of the profile.
+ */
+function copyWriteProfile (profile) {
+  return {
+    specificityByProperty: new Map(profile.specificityByProperty),
+    weakestSpecificity: profile.weakestSpecificity,
+    strongestSpecificity: profile.strongestSpecificity,
+    writesStandardProperty: profile.writesStandardProperty
+  };
+}
+
+/**
  * Folds one rule's writes into another's profile, which is how a profile stays
  * current after a merge appends declarations to a rule. Both rules share the
  * same selectors, so the absorbed writes keep their recorded specificity.
@@ -194,8 +265,8 @@ function createOverrideIndex (profileByRule) {
   /**
    * Returns a rule's write profile, building it the first time it is needed.
    * Rules only ever grow here, by absorbing another rule's declarations, and
-   * `absorbRule` folds those into the profile, so a profile stays valid for
-   * every pass of the merge.
+   * `absorbRule` folds those into a copy of the profile kept for the rule, so
+   * a profile stays valid for every pass of the merge.
    *
    * @param  {object}           rule  The AST rule node.
    * @return {RuleWriteProfile}       The rule's write profile.
@@ -203,7 +274,7 @@ function createOverrideIndex (profileByRule) {
   function getWriteProfile (rule) {
     let profile = profileByRule.get(rule);
     if (!profile) {
-      profile = buildRuleWriteProfile(rule);
+      profile = getSharedWriteProfile(rule);
       profileByRule.set(rule, profile);
     }
     return profile;
@@ -267,7 +338,9 @@ function createOverrideIndex (profileByRule) {
    */
   function absorbRule (rule, absorbedRule) {
     indexQueuedRules();
-    absorbWriteProfile(getWriteProfile(rule), getWriteProfile(absorbedRule));
+    const grownProfile = copyWriteProfile(getWriteProfile(rule));
+    absorbWriteProfile(grownProfile, getWriteProfile(absorbedRule));
+    profileByRule.set(rule, grownProfile);
   }
 
   /**

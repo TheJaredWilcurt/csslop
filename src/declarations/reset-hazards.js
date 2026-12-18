@@ -77,6 +77,53 @@ function collectStatedProperties (declaredProperties) {
 }
 
 /**
+ * The declared properties whose stated properties were collected last, and
+ * those stated properties. A rule is checked against many shorthands in a row
+ * with the same set of declared properties, which is never changed once
+ * collected, so the stated properties are only collected once for them.
+ *
+ * @type {{declaredProperties: Set|null, statedProperties: Set|null}}
+ */
+const lastStatedProperties = {
+  declaredProperties: null,
+  statedProperties: null
+};
+
+/**
+ * Returns every property a rule states, as `collectStatedProperties` collects
+ * them, reusing the result when the same set of declared properties was the
+ * last one asked about.
+ *
+ * @param  {Set} declaredProperties  The property names the rule declares, which must not change once collected.
+ * @return {Set}                     The property names and leaf longhands the rule states.
+ */
+function getStatedProperties (declaredProperties) {
+  if (lastStatedProperties.declaredProperties !== declaredProperties) {
+    lastStatedProperties.declaredProperties = declaredProperties;
+    lastStatedProperties.statedProperties = collectStatedProperties(declaredProperties);
+  }
+  return lastStatedProperties.statedProperties;
+}
+
+/**
+ * Reports whether any property a shorthand resets is set somewhere else in the
+ * stylesheet without the rule stating it.
+ *
+ * @param  {Iterable<string>} resetProperties               The properties the shorthand resets.
+ * @param  {Set}              statedProperties              The properties the rule states.
+ * @param  {Set}              stylesheetDeclaredProperties  The properties the stylesheet declares anywhere.
+ * @return {boolean}                                        Whether a reset property would discard another rule's value.
+ */
+function resetsAnyDeclaredElsewhere (resetProperties, statedProperties, stylesheetDeclaredProperties) {
+  for (const resetProperty of resetProperties) {
+    if (stylesheetDeclaredProperties.has(resetProperty) && !statedProperties.has(resetProperty)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Checks whether assembling a shorthand out of longhands would reset a property
  * that the stylesheet sets somewhere else. The `border` shorthand resets
  * `border-image`, so turning the border longhands of one rule into `border`
@@ -97,13 +144,12 @@ function resetsPropertyDeclaredElsewhere (shorthandName, declaredProperties, con
   if (!stylesheetDeclaredProperties?.size) {
     return false;
   }
-  const statedProperties = collectStatedProperties(declaredProperties);
-  const omittedLeaves = [...expandToLeafProperties(shorthandName)].filter((leafProperty) => {
-    return !statedProperties.has(leafProperty);
-  });
-  return [...getOverridesOf(shorthandName), ...omittedLeaves].some((resetProperty) => {
-    return stylesheetDeclaredProperties.has(resetProperty) && !statedProperties.has(resetProperty);
-  });
+  const statedProperties = getStatedProperties(declaredProperties);
+  // The reset properties and the omitted leaves are both reset by the shorthand
+  return (
+    resetsAnyDeclaredElsewhere(getOverridesOf(shorthandName), statedProperties, stylesheetDeclaredProperties) ||
+    resetsAnyDeclaredElsewhere(expandToLeafProperties(shorthandName), statedProperties, stylesheetDeclaredProperties)
+  );
 }
 
 export {

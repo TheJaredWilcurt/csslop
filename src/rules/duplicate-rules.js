@@ -58,6 +58,52 @@ function describeStyleRuleContent (rule) {
 }
 
 /**
+ * Describes the outline of a style rule cheaply: how many entries its body
+ * holds, and the alphabetically first of its selectors. Two rules with the
+ * same description always share an outline, so only rules sharing one need
+ * describing in full.
+ *
+ * @param  {object} rule  The style rule, with at least one selector.
+ * @return {string}       The outline of the rule.
+ */
+function describeStyleRuleOutline (rule) {
+  let firstSelector = rule.selectors[0];
+  for (const selector of rule.selectors) {
+    if (selector < firstSelector) {
+      firstSelector = selector;
+    }
+  }
+  return (rule.declarations?.length ?? 0) + '\n' + firstSelector;
+}
+
+/**
+ * Reports whether a style rule repeats a later rule already seen, and records
+ * the rule as seen when it does not. Rules are grouped by their outline, and
+ * only described in full once another rule shares their outline.
+ *
+ * @param  {Map}     laterRulesByOutline  Map of outline to the later rules seen with it, each with its full description once built.
+ * @param  {object}  rule                 The style rule, with at least one selector.
+ * @return {boolean}                      True when a later rule seen has the same description.
+ */
+function isRepeatedByLaterRule (laterRulesByOutline, rule) {
+  const outline = describeStyleRuleOutline(rule);
+  const laterRules = laterRulesByOutline.get(outline);
+  if (!laterRules) {
+    laterRulesByOutline.set(outline, [{ rule, content: null }]);
+    return false;
+  }
+  const content = describeStyleRuleContent(rule);
+  for (const laterRule of laterRules) {
+    laterRule.content ??= describeStyleRuleContent(laterRule.rule);
+    if (laterRule.content === content) {
+      return true;
+    }
+  }
+  laterRules.push({ rule, content });
+  return false;
+}
+
+/**
  * Reports whether an entry separates the style rules on either side of it,
  * meaning it is neither a style rule nor a comment. Such an entry, like an
  * `@media` block, may hold a rule that only the earlier of two identical rules
@@ -82,20 +128,14 @@ function separatesStyleRules (entry) {
  * @return {Array}          The entries without the rules a later identical rule repeats.
  */
 function removeEarlierIdenticalRules (entries) {
-  const laterRuleContents = new Set();
+  const laterRulesByOutline = new Map();
   const keptEntries = [];
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i];
-    if (separatesStyleRules(entry)) {
-      laterRuleContents.clear();
+    if (separatesStyleRules(entry) && laterRulesByOutline.size) {
+      laterRulesByOutline.clear();
     }
-    if (!isStyleRule(entry) || !entry.selectors?.length) {
-      keptEntries.push(entry);
-      continue;
-    }
-    const content = describeStyleRuleContent(entry);
-    if (!laterRuleContents.has(content)) {
-      laterRuleContents.add(content);
+    if (!isStyleRule(entry) || !entry.selectors?.length || !isRepeatedByLaterRule(laterRulesByOutline, entry)) {
       keptEntries.push(entry);
     }
   }
