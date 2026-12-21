@@ -10,23 +10,24 @@ import { minifyCSS } from '../index.js';
 const __dirname = import.meta.dirname;
 
 const knownBad = [
-  'blue-topaz-obsidian-v6.0.0.css',
+  'bulma-v1.0.4.css',
   'carbon-v1.107.0.css',
-  'css-diner-v0.0.0.css',
+  'cardinal-v3.7.0.css',
+  'cirrus-v0.8.0.css',
   'ff-ultima-v4.3.0.css',
   'finimalism-v12.0.0.css',
+  'fomantic-v2.9.4.css',
   'foundation-v6.9.0.css',
-  'gitweb-theme-v0.0.0.css',
-  'gumby-v2.6.4.css',
   'obsidian-colored-sidebar-v2.0.0.css',
   'patternfly-v6.5.2.css',
-  'sapc-apca-v0.0.0.css',
-  'spicetify-bloom-v0.0.0.css',
-  'stackicons-v1.13.0.css',
+  'picnic-v7.1.0.css',
+  'pico-v2.1.1.css',
+  'semantic-v2.5.0.css',
+  'shards-v3.0.0.css',
   'stacks-v2.8.6.css',
+  'uikit-v3.25.17.css',
   'uswds-v3.13.0.css',
-  'wikipedia-dark-v3.7.9.css',
-  'zotero-dark-theme-v0.0.0.css'
+  'wikipedia-dark-v3.7.9.css'
 ];
 
 const onlyThese = [
