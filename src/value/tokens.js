@@ -125,15 +125,37 @@ function isRedundantSeparator (previousToken, nextToken, elidesAfterSelfEndingTo
 }
 
 /**
+ * Matches one of the five characters CSS counts as whitespace, which are the
+ * only characters a whitespace token is ever made of.
+ *
+ * @type {RegExp}
+ */
+// A space, tab, line feed, carriage return, or form feed
+const CSS_WHITESPACE_PATTERN = /[ \t\n\r\f]/;
+
+/**
+ * Matches a decimal digit, which every number, percentage, and dimension token
+ * holds at least one of.
+ *
+ * @type {RegExp}
+ */
+// Any decimal digit
+const DIGIT_PATTERN = /\d/;
+
+/**
  * Removes every run of whitespace in a CSS value that separates two tokens
  * already marking the boundary between them, leaving the runs that keep their
- * neighbours from being read as a single different token.
+ * neighbours from being read as a single different token. A value without
+ * any whitespace has no separator to remove, so it is not tokenized at all.
  *
  * @param  {string}  value                        The minified CSS value.
  * @param  {boolean} elidesAfterSelfEndingTokens  Whether the whitespace that follows a token marking its own end, such as a `url()` or a function call, may go. A grammar that reads a component by where it sits relative to a function, such as the `<position>` that may follow the image of a `background` layer, keeps those separators and drops only the ones the token after them marks.
  * @return {string}                               The value without its redundant separators.
  */
 function elideRedundantSeparators (value, elidesAfterSelfEndingTokens = true) {
+  if (!CSS_WHITESPACE_PATTERN.test(value)) {
+    return value;
+  }
   const tokens = tokenizeCssValue(value);
   return tokens.map((token, index) => {
     if (token.type !== 'whitespace') {
@@ -239,12 +261,16 @@ const ZERO_LENGTH_UNITS = new Set([
 /**
  * Removes a length unit from dimensions whose exact numeric value is zero.
  * Math functions are left intact because their dimensional type is part of
- * the expression's grammar.
+ * the expression's grammar. A value without any digit holds no dimension, so
+ * it is not tokenized at all.
  *
  * @param  {string} value  A CSS value whose top-level dimensions are checked.
  * @return {string}        The value with eligible zero lengths written as `0`.
  */
 function removeUnitsFromZeroLengthDimensions (value) {
+  if (!DIGIT_PATTERN.test(value)) {
+    return value;
+  }
   let functionDepth = 0;
   return tokenizeCssValue(value).map((token) => {
     if (token.type === 'function' || token.text === '(') {
@@ -289,13 +315,17 @@ function isNumberTypedPosition (enclosingFunction, property) {
  * including scientific notation. Dimensions and percentages are always
  * `<number>` based, but a unitless number is only shortened where its grammar
  * is known to take a `<number>`, because `<integer>` grammars reject
- * scientific notation.
+ * scientific notation. A value without any digit holds no numeric token, so
+ * it is not tokenized at all.
  *
  * @param  {string} value       The CSS value.
  * @param  {string} [property]  The property the value belongs to.
  * @return {string}             The value with shorter numeric spellings.
  */
 function shortenDimensionNumbers (value, property = '') {
+  if (!DIGIT_PATTERN.test(value)) {
+    return value;
+  }
   const normalizedProperty = property.toLowerCase();
   const functionStack = [];
   return tokenizeCssValue(value).map((token) => {

@@ -2,7 +2,7 @@
   "name": "@thejaredwilcurt/csslop",
   "main": "index.js",
   "type": "module",
-  "version": "0.0.80",
+  "version": "0.0.81",
   "description": "Experimental CSS minification",
   "scripts": {
     "prestart": "node ./scripts/pre/start.js",
@@ -36,7 +36,7 @@
     "eslint-config-tjw-import-x": "^1.0.2",
     "eslint-config-tjw-jsdoc": "^2.0.1",
     "eslint-plugin-import-x": "^4.20.4",
-    "eslint-plugin-jsdoc": "^65.8.8",
+    "eslint-plugin-jsdoc": "^65.9.0",
     "fflate": "^0.8.4",
     "globals": "^17.15.0",
     "pretty-ms": "^10.0.0",

@@ -199,8 +199,9 @@ function absorbWriteProfile (profile, absorbedWrites) {
  * position grows, so the first entry past a queried position is also the
  * strongest one past it.
  *
- * Many merge passes never ask the index anything, so rules are only queued as
- * they are recorded, and indexed in order the first time the index is asked
+ * Many merge passes never ask the index anything, and the rules recorded after
+ * its last question never matter, so rules are only queued as they are
+ * recorded, and the queue is indexed in order whenever the index is asked
  * about a relocation or told about a merge.
  *
  * @param  {Map}    profileByRule  The write profiles already built for rules, shared by every pass of one merge.
@@ -208,10 +209,9 @@ function absorbWriteProfile (profile, absorbedWrites) {
  */
 function createOverrideIndex (profileByRule) {
   const entriesByProperty = new Map();
-  // The rules and positions recorded before the index was first needed,
+  // The rules and positions recorded since the index was last needed,
   // alternating, in the order they were recorded
   const queuedRecords = [];
-  let isIndexed = false;
 
   /**
    * Records that a property is written at a position with a given specificity.
@@ -302,10 +302,6 @@ function createOverrideIndex (profileByRule) {
    * reads as though each had been indexed when it was recorded.
    */
   function indexQueuedRules () {
-    if (isIndexed) {
-      return;
-    }
-    isIndexed = true;
     for (let index = 0; index < queuedRecords.length; index += 2) {
       indexRule(queuedRecords[index], queuedRecords[index + 1]);
     }
@@ -313,19 +309,15 @@ function createOverrideIndex (profileByRule) {
   }
 
   /**
-   * Records every property a rule writes to at the position it occupies. A
-   * rule recorded before the index is needed is queued, and must not change
-   * until `absorbRule` or `blocksRelocation` is first called.
+   * Records every property a rule writes to at the position it occupies. The
+   * rule is queued until the index is next needed, and must not change until
+   * `absorbRule` or `blocksRelocation` is next called.
    *
    * @param {object} rule      The AST rule node.
    * @param {number} position  The slot the rule occupies.
    */
   function recordRule (rule, position) {
-    if (isIndexed) {
-      indexRule(rule, position);
-    } else {
-      queuedRecords.push(rule, position);
-    }
+    queuedRecords.push(rule, position);
   }
 
   /**

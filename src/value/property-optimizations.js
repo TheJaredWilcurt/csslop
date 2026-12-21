@@ -3,7 +3,10 @@
  */
 
 import { isUnicodeCharset } from '../context.js';
-import { splitTopLevelComponents } from '../parser/source-search.js';
+import {
+  splitTopLevelCommaList,
+  splitTopLevelComponents
+} from '../parser/source-search.js';
 import { isCustomProperty } from '../utilities.js';
 
 import {
@@ -30,7 +33,10 @@ import {
   parseAlphaString
 } from './shared.js';
 import { convertTimesToShortestUnit } from './time.js';
-import { minifyTransformValue } from './transforms.js';
+import {
+  isZeroTransformValue,
+  minifyTransformValue
+} from './transforms.js';
 import { removeDefaultBackgroundPositionsAfterUrlTokens } from './urls.js';
 import { restoreSpaceBeforeMathOperators } from './whitespace.js';
 
@@ -130,24 +136,85 @@ function convertFontWeightKeywords (value) {
 }
 
 /**
- * Minifies a `transition` value by removing zero durations and replacing
- * `cubic-bezier()` curves with the timing keywords they are equivalent to
- * (transition: all 0s -> transition: all).
+ * Replaces `cubic-bezier()` curves with the named timing-function keywords
+ * they are equivalent to (cubic-bezier(.25,.1,.25,1) -> ease).
+ *
+ * @param  {string} value  A value containing timing functions.
+ * @return {string}        The value with equivalent keywords in place of curves.
+ */
+function replaceCubicBezierWithKeywords (value) {
+  // Replace cubic-bezier functions with their equivalent named timing-function keywords
+  value = value.replace(/cubic-bezier\(0,0,1,1\)/g, 'linear');
+  value = value.replace(/cubic-bezier\(\.25,\.1,\.25,1\)/g, 'ease');
+  value = value.replace(/cubic-bezier\(\.42,0,1,1\)/g, 'ease-in');
+  return value.replace(/cubic-bezier\(0,0,\.58,1\)/g, 'ease-out');
+}
+
+/**
+ * The keywords a single `transition` layer takes when they are left out: the
+ * `all` property, the `ease` timing function, and the `normal` behavior.
+ *
+ * @type {Set<string>}
+ */
+const TRANSITION_DEFAULT_KEYWORDS = new Set(['all', 'ease', 'normal']);
+
+/**
+ * Matches a time component of a `transition` layer, such as `1s` or `300ms`.
+ *
+ * @type {RegExp}
+ */
+const TRANSITION_TIME_PATTERN = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:s|ms)$/i;
+
+/**
+ * Matches a zero time component of a `transition` layer, such as `0s` or `0.0ms`.
+ *
+ * @type {RegExp}
+ */
+const ZERO_TRANSITION_TIME_PATTERN = /^[-+]?(?:0+\.?0*|\.0+)(?:s|ms)$/i;
+
+/**
+ * Removes the components of a `transition` layer that hold the value it
+ * defaults to: the `all` property, the `ease` timing function, the `normal`
+ * behavior, and a zero time. A zero duration is kept when a delay follows it,
+ * since the delay would otherwise be read as the duration. A layer made only
+ * of defaults keeps its first component, since an empty layer would not be valid.
+ *
+ * @param  {string} layer  One comma-separated `transition` layer.
+ * @return {string}        The layer without its default components.
+ */
+function removeDefaultTransitionComponents (layer) {
+  const components = splitTopLevelComponents(layer);
+  const timeCount = components.filter((component) => {
+    return TRANSITION_TIME_PATTERN.test(component);
+  }).length;
+  let timesSeen = 0;
+  const nonDefaultComponents = components.filter((component) => {
+    if (!TRANSITION_TIME_PATTERN.test(component)) {
+      return !TRANSITION_DEFAULT_KEYWORDS.has(component.toLowerCase());
+    }
+    timesSeen++;
+    const isDurationBeforeDelay = timesSeen === 1 && timeCount > 1;
+    return isDurationBeforeDelay || !ZERO_TRANSITION_TIME_PATTERN.test(component);
+  });
+  if (!nonDefaultComponents.length) {
+    return components[0];
+  }
+  return nonDefaultComponents.join(' ');
+}
+
+/**
+ * Minifies a `transition` value by replacing `cubic-bezier()` curves with the
+ * timing keywords they are equivalent to, then removing the components each
+ * layer defaults to (transition: all 0s -> transition: all).
  *
  * @param  {string} value  The `transition` value.
  * @return {string}        The minified value.
  */
 function minifyTransitionValue (value) {
-  // Remove zero-second duration from transition shorthand
-  value = value.replace(/\s+0s/g, ' ');
   // Remove leading zero-pixel value from transition shorthand
   value = value.replace(/^0px\s*/, '');
-  // Replace cubic-bezier functions with their equivalent named timing-function keywords
-  value = value.replace(/cubic-bezier\(0,0,1,1\)/g, 'linear');
-  value = value.replace(/cubic-bezier\(\.25,\.1,\.25,1\)/g, 'ease');
-  value = value.replace(/cubic-bezier\(\.42,0,1,1\)/g, 'ease-in');
-  value = value.replace(/cubic-bezier\(0,0,\.58,1\)/g, 'ease-out');
-  return value.trim();
+  const layers = splitTopLevelCommaList(replaceCubicBezierWithKeywords(value));
+  return layers.map(removeDefaultTransitionComponents).join(',');
 }
 
 /**
@@ -244,6 +311,9 @@ function convertDisplayP3GraysToHex (value) {
  * @return {string}            The minified value.
  */
 function minifyBackgroundValue (value, urlTokens) {
+  if (value === '#0000') {
+    return '0 0';
+  }
   let normalized = value
     // Remove default "0 0" background-position values
     .replace(/(?:^|\s)0(?:%|px)? 0(?:%|px)?(?=\s|$)/g, ' ')
@@ -272,6 +342,21 @@ function minifyBackgroundValue (value, urlTokens) {
 function minifyTransformProperty (value) {
   // Remove whitespace between consecutive transform functions
   return minifyTransformValue(value).replace(/\)\s+(?=[a-z-]+\()/gi, ')');
+}
+
+/**
+ * Removes the trailing components of a `translate` value that are zero, since
+ * each axis it leaves out defaults to `0` (translate: 2px 0 -> translate: 2px).
+ *
+ * @param  {string} value  The `translate` value.
+ * @return {string}        The value without its trailing zero components.
+ */
+function removeTrailingZeroTranslateComponents (value) {
+  const components = splitTopLevelComponents(value);
+  while (components.length > 1 && isZeroTransformValue(components[components.length - 1])) {
+    components.pop();
+  }
+  return components.join(' ');
 }
 
 /**
@@ -350,6 +435,10 @@ function applyPropertyOptimizations (value, property, urlTokens) {
 
   if (property === 'transition') {
     value = minifyTransitionValue(value);
+  }
+
+  if (property === 'transition-timing-function' || property === 'animation-timing-function') {
+    value = replaceCubicBezierWithKeywords(value);
   }
 
   if (property === 'animation') {
@@ -439,6 +528,10 @@ function applyPropertyOptimizations (value, property, urlTokens) {
 
   if (property === 'scale') {
     value = collapseScaleValue(value);
+  }
+
+  if (property === 'translate') {
+    value = removeTrailingZeroTranslateComponents(value);
   }
 
   // Replace multiple spaces

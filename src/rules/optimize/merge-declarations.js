@@ -635,7 +635,7 @@ function findCommonProperties (adjacentRules) {
   const firstRuleBody = partitionRuleBody(adjacentRules[0].declarations);
   const commonProperties = new Map(
     firstRuleBody.plainDeclarations.map((declaration) => {
-      return [declaration.property, (declaration.value || '').trim()];
+      return [declaration.property, getComparableValue(declaration)];
     })
   );
 
@@ -643,7 +643,7 @@ function findCommonProperties (adjacentRules) {
     const currentRuleBody = partitionRuleBody(adjacentRules[ruleIndex].declarations);
     const currentValueByProperty = new Map(
       currentRuleBody.plainDeclarations.map((declaration) => {
-        return [declaration.property, (declaration.value || '').trim()];
+        return [declaration.property, getComparableValue(declaration)];
       })
     );
 
@@ -825,7 +825,7 @@ function buildFirstRuleMerge (adjacentRules) {
       if (!firstRuleValue) {
         return true;
       }
-      return (declaration.value || '').trim() !== (firstRuleValue.value || '').trim();
+      return getComparableValue(declaration) !== getComparableValue(firstRuleValue);
     });
     keptDeclarations.push(...differingDeclarations);
     const restatedInRule = ruleBody.plainDeclarations.filter((declaration) => {
@@ -1220,10 +1220,57 @@ function preventsCommonPropertyMerge (rule) {
 }
 
 /**
- * Creates the ids and reusable sets that measuring the runs of one call of
- * `mergeAdjacentRuleRunBySubruns` shares. Properties, property and value
- * pairs, leaf properties, and selectors are each given small integer ids, so
- * the runs are compared with integer sets instead of strings.
+ * The ids and reusable sets every run measure of the current stylesheet
+ * shares, created the first time a run is measured. Each set is emptied
+ * before it is used, and no run measure starts while another is under way, so
+ * one context serves every run, and an id given to a string stays the same
+ * across every pass.
+ *
+ * @type {object|null}
+ */
+let runMeasureContext = null;
+
+/**
+ * The merge facts of each rule measured during the current stylesheet, by the
+ * rule's declaration list. The facts are built from that list and the rule's
+ * selector list, which passes replace rather than change in place, using ids
+ * that stay the same for the whole stylesheet, so they stay valid for as long
+ * as both lists live.
+ *
+ * @type {WeakMap<Array, object>}
+ */
+let mergeFactsByDeclarations = new WeakMap();
+
+/**
+ * Discards the shared run measuring context and every memoized set of merge
+ * facts built with its ids. The minifier calls this around each stylesheet,
+ * so the ids and facts do not outlive the pass that filled them, and facts
+ * built from values minified under another stylesheet's `@charset` are never
+ * reused.
+ */
+function clearRunMeasureCaches () {
+  runMeasureContext = null;
+  mergeFactsByDeclarations = new WeakMap();
+}
+
+/**
+ * Returns the run measuring context of the current stylesheet, creating it the
+ * first time a run is measured.
+ *
+ * @return {object} The run measuring context.
+ */
+function getRunMeasureContext () {
+  if (!runMeasureContext) {
+    runMeasureContext = createRunMeasureContext();
+  }
+  return runMeasureContext;
+}
+
+/**
+ * Creates the ids and reusable sets that measuring runs of adjacent rules
+ * shares. Properties, property and value pairs, leaf properties, and selectors
+ * are each given small integer ids, so the runs are compared with integer sets
+ * instead of strings.
  *
  * @return {object} The run measuring context.
  */
@@ -1290,7 +1337,7 @@ function createRunMeasureContext () {
  * `collectWrittenLeafProperties` and `expandToOverridableProperties` report.
  *
  * @param  {object} rule     The AST rule node.
- * @param  {object} context  The context from `createRunMeasureContext`.
+ * @param  {object} context  The context from `getRunMeasureContext`.
  * @return {object}          The rule's merge facts.
  */
 function gatherRuleMergeFacts (rule, context) {
@@ -1302,7 +1349,7 @@ function gatherRuleMergeFacts (rule, context) {
     const overridableLeafIds = context.getLeafIds(declaration.property);
     return {
       overridableLeafIds,
-      pairId: context.internPair(declaration.property, (declaration.value || '').trim()),
+      pairId: context.internPair(declaration.property, getComparableValue(declaration)),
       propertyId: context.internProperty(declaration.property),
       size,
       writtenLeafIds: isPropertyDeclaration(declaration) ? overridableLeafIds : NO_LEAF_IDS
@@ -1324,6 +1371,27 @@ function gatherRuleMergeFacts (rule, context) {
     selectorSize: calculateSelectorSize(rule),
     selectorVendors: getSelectorListVendors(rule.selectors)
   };
+}
+
+/**
+ * Returns the merge facts of a rule, reusing the facts already gathered for
+ * the same declaration and selector lists during this stylesheet. The facts
+ * may be shared, so they must not be changed, other than by `getDeclaredIds`.
+ *
+ * @param  {object} rule     The AST rule node.
+ * @param  {object} context  The context from `getRunMeasureContext`.
+ * @return {object}          The rule's merge facts.
+ */
+function getRuleMergeFacts (rule, context) {
+  const cachedFacts = mergeFactsByDeclarations.get(rule.declarations);
+  if (cachedFacts && cachedFacts.selectors === rule.selectors) {
+    return cachedFacts;
+  }
+  const facts = gatherRuleMergeFacts(rule, context);
+  if (rule.declarations) {
+    mergeFactsByDeclarations.set(rule.declarations, facts);
+  }
+  return facts;
 }
 
 /**
@@ -1370,7 +1438,7 @@ function narrowCommonPairs (common, rulePairs) {
 /**
  * Starts measuring the merge `buildFirstRuleMerge` would build for a run.
  *
- * @param  {object} context  The context from `createRunMeasureContext`.
+ * @param  {object} context  The context from `getRunMeasureContext`.
  * @return {object}          The empty measure.
  */
 function createFirstRuleMergeMeasure (context) {
@@ -1389,7 +1457,7 @@ function createFirstRuleMergeMeasure (context) {
  * that a restated one does, as `propertySetsOverlap` decides.
  *
  * @param {object} measure  The measure from `createFirstRuleMergeMeasure`, updated in place.
- * @param {object} context  The context from `createRunMeasureContext`.
+ * @param {object} context  The context from `getRunMeasureContext`.
  * @param {object} facts    The merge facts of the rule being added.
  */
 function addToFirstRuleMerge (measure, context, facts) {
@@ -1433,7 +1501,7 @@ function addToFirstRuleMerge (measure, context, facts) {
  * `remainingDeclarationOverlapsShared` decides.
  *
  * @param {object} measure  The measure from `measureSharedMerge`, updated in place.
- * @param {object} context  The context from `createRunMeasureContext`.
+ * @param {object} context  The context from `getRunMeasureContext`.
  * @param {object} facts    The merge facts of the rule being added.
  */
 function addToSharedMerge (measure, context, facts) {
@@ -1461,7 +1529,7 @@ function addToSharedMerge (measure, context, facts) {
  * Measures the merge `buildSharedDeclarationMerge` would build for a whole
  * run, which is needed again whenever the run's common properties change.
  *
- * @param  {object} context   The context from `createRunMeasureContext`.
+ * @param  {object} context   The context from `getRunMeasureContext`.
  * @param  {Array}  runFacts  The merge facts of the rules.
  * @param  {number} start     The index the run starts at.
  * @param  {number} end       The exclusive index the run ends at.
@@ -1571,7 +1639,7 @@ function canShareFactsSelectorLists (firstFacts, secondFacts) {
  *
  * @param  {Array}  runFacts  The merge facts of the consecutive rules.
  * @param  {number} start     The index the runs start at.
- * @param  {object} context   The context from `createRunMeasureContext`.
+ * @param  {object} context   The context from `getRunMeasureContext`.
  * @return {object}           The exclusive `runEnd` of the longest combinable run, and the ascending `mergingEnds` of the runs that would merge, each with the characters it saves.
  */
 function findMergingRunEnds (runFacts, start, context) {
@@ -1787,15 +1855,15 @@ function mergeAdjacentRuleRunBySubruns (run) {
   if (rules.length < 2) {
     return listRuleRunEntries(run);
   }
-  const context = createRunMeasureContext();
-  const getRuleMergeFacts = (rule) => {
-    return gatherRuleMergeFacts(rule, context);
+  const context = getRunMeasureContext();
+  const getFacts = (rule) => {
+    return getRuleMergeFacts(rule, context);
   };
   // The exclusive end of the longest combinable run at each start index that
   // has already failed to merge, kept until a merge changes a rule it reached
   const failedRunEnds = [];
   let longestFailedRunSpan = 0;
-  const runFacts = rules.map(getRuleMergeFacts);
+  const runFacts = rules.map(getFacts);
   let start = 0;
   while (start < rules.length - 1) {
     if (failedRunEnds[start] !== undefined) {
@@ -1816,7 +1884,7 @@ function mergeAdjacentRuleRunBySubruns (run) {
     if (mergedWholeRun) {
       break;
     }
-    runFacts.splice(start, merge.end - start, ...merge.mergedRules.map(getRuleMergeFacts));
+    runFacts.splice(start, merge.end - start, ...merge.mergedRules.map(getFacts));
     start = forgetChangedRuns(failedRunEnds, start, longestFailedRunSpan);
   }
   return listRuleRunEntries(run);
@@ -1860,6 +1928,7 @@ function mergeByDeclarations (rules) {
 
 export {
   clearNestedBlocksSignatureCache,
+  clearRunMeasureCaches,
   countHeldBackPartialShorthandMerges,
   isPartialShorthandGuardEnforced,
   mergeByDeclarations,

@@ -6,6 +6,7 @@ import {
   expandToLeafProperties,
   getOverridesOf
 } from '../../declarations/config.js';
+import { isWhitespaceCharacterCode } from '../../utilities.js';
 
 /**
  * The leaf properties each declared property can write to, computed on first
@@ -60,30 +61,6 @@ function isPropertyDeclaration (entry) {
 const IMPORTANT_KEYWORD = 'important';
 
 /**
- * Reports whether a character code is one of the whitespace code points a
- * JavaScript regular expression's `\s` class matches, which is what a
- * `!important` suffix may separate its pieces with.
- *
- * @param  {number}  characterCode  The UTF-16 code unit of the character.
- * @return {boolean}                True when the character is such whitespace.
- */
-function isPatternWhitespace (characterCode) {
-  return (
-    (characterCode >= 0x09 && characterCode <= 0x0d) ||
-    characterCode === 0x20 ||
-    characterCode === 0xa0 ||
-    (characterCode >= 0x2000 && characterCode <= 0x200a) ||
-    characterCode === 0x1680 ||
-    characterCode === 0x2028 ||
-    characterCode === 0x2029 ||
-    characterCode === 0x202f ||
-    characterCode === 0x205f ||
-    characterCode === 0x3000 ||
-    characterCode === 0xfeff
-  );
-}
-
-/**
  * Determines whether a declaration carries a trailing `!important` flag,
  * matching the value's end from behind rather than by regular expression, so
  * the common case of an unflagged value is decided by its last character.
@@ -95,7 +72,7 @@ function isImportantDeclaration (declaration) {
   const value = declaration.value || '';
   let index = value.length;
   // A trailing !important suffix on the declaration value
-  while (index > 0 && isPatternWhitespace(value.charCodeAt(index - 1))) {
+  while (index > 0 && isWhitespaceCharacterCode(value.charCodeAt(index - 1))) {
     index--;
   }
   index = index - IMPORTANT_KEYWORD.length;
@@ -108,7 +85,7 @@ function isImportantDeclaration (declaration) {
       return false;
     }
   }
-  while (index > 0 && isPatternWhitespace(value.charCodeAt(index - 1))) {
+  while (index > 0 && isWhitespaceCharacterCode(value.charCodeAt(index - 1))) {
     index--;
   }
   return index > 0 && value[index - 1] === '!';

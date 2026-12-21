@@ -203,6 +203,7 @@ function rewriteGroupAsKeywordShorthand (declarations, shorthandName, declaredPr
     return entry.value.toLowerCase() !== sharedKeyword;
   });
   const shorthandDeclaration = {
+    type: 'declaration',
     property: shorthandName,
     value: sharedKeyword + importantSuffix,
     isAssembledShorthand: true

@@ -314,6 +314,7 @@ function applyFold (declarations, shorthandName, candidate, foldedValue) {
   return declarations.flatMap((declaration, index) => {
     if (index === shorthandEntry.index) {
       return [{
+        type: 'declaration',
         property: shorthandName,
         value: foldedValue,
         isAssembledShorthand: true

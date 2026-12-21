@@ -66,13 +66,28 @@ function isValidLanguageList (argumentsText) {
 }
 
 /**
+ * Matches a character that begins a token the selector checks inspect: the
+ * bracket of an attribute selector, the parenthesis of a function, the bar of
+ * a namespace or column combinator, and the colon of a pseudo-class.
+ *
+ * @type {RegExp}
+ */
+// Any opening bracket, opening parenthesis, vertical bar, or colon
+const CHECKED_TOKEN_CHARACTER_PATTERN = /[[(|:]/;
+
+/**
  * Detects invalid tokens without interpreting data inside strings, escapes,
- * or forgiving selector lists as syntax of the surrounding selector.
+ * or forgiving selector lists as syntax of the surrounding selector. A
+ * selector without any character that begins a checked token, such as
+ * `.nav > a`, holds nothing to check, so it is not tokenized at all.
  *
  * @param  {string}  selector  A single selector.
  * @return {boolean}           Whether its checked syntax is valid.
  */
 function isValidSelector (selector) {
+  if (!CHECKED_TOKEN_CHARACTER_PATTERN.test(selector)) {
+    return true;
+  }
   const tokens = tokenizeCssValue(selector);
   let offset = 0;
   for (let index = 0; index < tokens.length; index++) {

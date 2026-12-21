@@ -758,6 +758,7 @@ function mergeLonghandsIntoShorthands (declarations, context) {
       }
       builtEntries.push({
         declaration: {
+          type: 'declaration',
           property: shorthand,
           value: mergedValue,
           isAssembledShorthand: true

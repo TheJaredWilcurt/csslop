@@ -179,19 +179,23 @@ function buildBorderImageValue ({ valueMap, importantSuffix }) {
 }
 
 /**
- * Builds a `text-decoration` value, omitting the default style and color.
+ * Builds a `text-decoration` value, omitting the default thickness, style, and color.
  *
  * @param  {ShorthandComponents} components  The collected longhand values.
  * @return {string|null}                     The shorthand value, or null when it cannot be built.
  */
 function buildTextDecorationValue ({ valueMap, importantSuffix }) {
   const line = valueMap.get('text-decoration-line');
+  const thickness = valueMap.get('text-decoration-thickness');
   const style = valueMap.get('text-decoration-style');
   const color = valueMap.get('text-decoration-color');
   if (!line) {
     return null;
   }
   const result = [line];
+  if (thickness && thickness !== 'auto') {
+    result.push(thickness);
+  }
   if (style && style !== 'solid') {
     result.push(style);
   }

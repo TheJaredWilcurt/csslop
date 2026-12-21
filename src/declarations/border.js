@@ -218,11 +218,12 @@ function collapseBorderTrioWithPerEdgeOverrides (declarations, context) {
       return [];
     }
     return [{
+      type: 'declaration',
       property,
       value: trioValues[index]
     }];
   });
-  const replacement = [{ property: 'border', value: borderValue }, ...overrides];
+  const replacement = [{ type: 'declaration', property: 'border', value: borderValue }, ...overrides];
   const rewrittenLength = measureDeclarations(replacement);
   const longhandLength = (
     'border-width:' + trioValues[0] +
@@ -356,6 +357,7 @@ function buildBorderTrioDeclarations (edgeDeclarations) {
       return parts[property];
     });
     return {
+      type: 'declaration',
       property,
       value: collapseShorthandParts(sideValues).join(' '),
       isAssembledShorthand: true
