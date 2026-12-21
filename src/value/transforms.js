@@ -186,4 +186,7 @@ function minifyTransformValue (value) {
   }).join(' ');
 }
 
-export { minifyTransformValue };
+export {
+  isZeroTransformValue,
+  minifyTransformValue
+};

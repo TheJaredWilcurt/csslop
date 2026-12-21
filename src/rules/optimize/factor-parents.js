@@ -25,20 +25,16 @@ import { findFirstPositionAtLeast } from './sorted-indexes.js';
 import { selectorsShareSpecificity } from './specificity.js';
 
 /**
- * Splits a selector into the part before its final top-level combinator and
- * the trailing compound that follows it, so selectors that only differ in
- * that leading part can share the trailing compound through nesting.
+ * Lists the top-level combinators of a selector, in source order, each with
+ * the index it starts at and the index its following compound starts at.
  *
- * @param  {string}      selector  The selector string to split.
- * @return {object|null}           The `head` and the `nestedSelector` the trailing compound is written as, or null when the selector has no top-level combinator.
+ * @param  {string} trimmed  The selector string, already trimmed.
+ * @return {Array}           The `combinator`, `combinatorStart`, and `tailStart` of each combinator.
  */
-function splitSelectorTail (selector) {
-  const trimmed = selector.trim();
+function listTopLevelCombinators (trimmed) {
+  const combinators = [];
   let bracketDepth = 0;
   let parenthesisDepth = 0;
-  let combinatorStart = -1;
-  let combinator = '';
-  let tailStart = -1;
   for (let index = 0; index < trimmed.length; index++) {
     const character = trimmed[index];
     if (character === '(') {
@@ -56,9 +52,7 @@ function splitSelectorTail (selector) {
         while (end < trimmed.length && isSelectorWhitespace(trimmed[end])) {
           end++;
         }
-        combinator = character;
-        combinatorStart = index;
-        tailStart = end;
+        combinators.push({ combinator: character, combinatorStart: index, tailStart: end });
         index = end - 1;
       } else if (isSelectorWhitespace(character)) {
         // Whitespace adjacent to an explicit combinator belongs to that
@@ -74,26 +68,66 @@ function splitSelectorTail (selector) {
           next !== '>' && next !== '+' && next !== '~' &&
           previous !== '>' && previous !== '+' && previous !== '~'
         ) {
-          combinator = ' ';
-          combinatorStart = index;
-          tailStart = end;
+          combinators.push({ combinator: ' ', combinatorStart: index, tailStart: end });
         }
         index = end - 1;
       }
     }
   }
-  if (!combinator || combinatorStart === 0) {
+  return combinators;
+}
+
+/**
+ * Splits a selector before one of its top-level combinators, counted from the
+ * end, so the compounds after it can be nested as one unit. Splitting before
+ * the final combinator nests a single trailing compound, and splitting before
+ * the one before it nests the last two, such as `li li` in `.b li li`.
+ *
+ * @param  {string}      selector         The selector string to split.
+ * @param  {number}      fromEndPosition  Which combinator to split before, counted from the end, starting at 1.
+ * @return {object|null}                  The `head` and the `nestedSelector` the trailing compounds are written as, or null when the selector has no such combinator.
+ */
+function splitSelectorBeforeCombinator (selector, fromEndPosition) {
+  const trimmed = selector.trim();
+  const combinators = listTopLevelCombinators(trimmed);
+  const split = combinators[combinators.length - fromEndPosition];
+  if (!split || split.combinatorStart === 0) {
     return null;
   }
-  const head = trimmed.slice(0, combinatorStart).trim();
-  const tail = trimmed.slice(tailStart).trim();
+  const head = trimmed.slice(0, split.combinatorStart).trim();
+  const tail = trimmed.slice(split.tailStart).trim();
   if (!head || !tail) {
     return null;
   }
   return {
     head,
-    nestedSelector: combinator === ' ' ? tail : combinator + tail
+    nestedSelector: split.combinator === ' ' ? tail : split.combinator + tail
   };
+}
+
+/**
+ * Splits a selector into the part before its final top-level combinator and
+ * the trailing compound that follows it, so selectors that only differ in
+ * that leading part can share the trailing compound through nesting.
+ *
+ * @param  {string}      selector  The selector string to split.
+ * @return {object|null}           The `head` and the `nestedSelector` the trailing compound is written as, or null when the selector has no top-level combinator.
+ */
+function splitSelectorTail (selector) {
+  return splitSelectorBeforeCombinator(selector, 1);
+}
+
+/**
+ * Splits a selector into the part before its second-to-last top-level
+ * combinator and the last two compounds that follow it, so selectors that
+ * only differ in their leading part can share those two compounds as one
+ * nested unit, such as `li li` of `.b li li` and `.c li li`.
+ *
+ * @param  {string}      selector  The selector string to split.
+ * @return {object|null}           The `head` and the `nestedSelector` the last two compounds are written as, or null when the selector has fewer than two top-level combinators.
+ */
+function splitSelectorSecondTail (selector) {
+  return splitSelectorBeforeCombinator(selector, 2);
 }
 
 /**
@@ -269,7 +303,7 @@ function factorRuleBySplit (rule, splitSelector) {
  *
  * @type {Array<function(string): (object|null)>}
  */
-const ALL_TRAILING_SPLITTERS = [splitSelectorTail, splitSelectorHead, splitSelectorPseudoTail];
+const ALL_TRAILING_SPLITTERS = [splitSelectorTail, splitSelectorSecondTail, splitSelectorHead, splitSelectorPseudoTail];
 
 /**
  * Rewrites a multi-selector rule whose selectors only differ before their

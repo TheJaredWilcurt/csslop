@@ -45,7 +45,8 @@ const PARTIAL_MERGE_REQUIREMENTS = {
   'border-image': [['border-image-source']],
   columns: [['column-width', 'column-count', 'column-height']],
   font: [['font-size'], ['font-family']],
-  mask: [['mask-image']]
+  mask: [['mask-image']],
+  'text-decoration': [['text-decoration-line']]
 };
 
 /**

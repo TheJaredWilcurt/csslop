@@ -715,6 +715,11 @@ function parseRuleList (state) {
     if (characterCodeAt(scanner) === CHARACTER_CODE.closeBrace) {
       recordError(state, 'extra \'}\'');
       scanner.index++;
+      skipWhitespace(scanner);
+      parseComments(state, rules, true);
+      if (!parseAtRule(state)) {
+        parseRule(state);
+      }
     } else {
       const node = parseAtRule(state) || parseRule(state);
       if (node) {

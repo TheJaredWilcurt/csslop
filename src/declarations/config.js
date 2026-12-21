@@ -62,7 +62,7 @@ const shorthandMap = {
   'border-left': ['border-left-width', 'border-left-style', 'border-left-color'],
   'background-position': ['background-position-x', 'background-position-y'],
   background: ['background-color', 'background-image', 'background-repeat', 'background-position', 'background-position-x', 'background-position-y', 'background-attachment', 'background-size', 'background-origin', 'background-clip'],
-  'text-decoration': ['text-decoration-line', 'text-decoration-style', 'text-decoration-color'],
+  'text-decoration': ['text-decoration-line', 'text-decoration-style', 'text-decoration-color', 'text-decoration-thickness'],
   'place-items': ['align-items', 'justify-items'],
   'place-content': ['align-content', 'justify-content'],
   'place-self': ['align-self', 'justify-self'],

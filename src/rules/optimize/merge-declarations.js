@@ -635,7 +635,7 @@ function findCommonProperties (adjacentRules) {
   const firstRuleBody = partitionRuleBody(adjacentRules[0].declarations);
   const commonProperties = new Map(
     firstRuleBody.plainDeclarations.map((declaration) => {
-      return [declaration.property, (declaration.value || '').trim()];
+      return [declaration.property, getComparableValue(declaration)];
     })
   );
 
@@ -643,7 +643,7 @@ function findCommonProperties (adjacentRules) {
     const currentRuleBody = partitionRuleBody(adjacentRules[ruleIndex].declarations);
     const currentValueByProperty = new Map(
       currentRuleBody.plainDeclarations.map((declaration) => {
-        return [declaration.property, (declaration.value || '').trim()];
+        return [declaration.property, getComparableValue(declaration)];
       })
     );
 
@@ -825,7 +825,7 @@ function buildFirstRuleMerge (adjacentRules) {
       if (!firstRuleValue) {
         return true;
       }
-      return (declaration.value || '').trim() !== (firstRuleValue.value || '').trim();
+      return getComparableValue(declaration) !== getComparableValue(firstRuleValue);
     });
     keptDeclarations.push(...differingDeclarations);
     const restatedInRule = ruleBody.plainDeclarations.filter((declaration) => {
@@ -1302,7 +1302,7 @@ function gatherRuleMergeFacts (rule, context) {
     const overridableLeafIds = context.getLeafIds(declaration.property);
     return {
       overridableLeafIds,
-      pairId: context.internPair(declaration.property, (declaration.value || '').trim()),
+      pairId: context.internPair(declaration.property, getComparableValue(declaration)),
       propertyId: context.internProperty(declaration.property),
       size,
       writtenLeafIds: isPropertyDeclaration(declaration) ? overridableLeafIds : NO_LEAF_IDS

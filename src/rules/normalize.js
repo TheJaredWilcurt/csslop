@@ -2,11 +2,78 @@
  * @file Normalizes CSS selectors, `@media` queries, and `@supports` conditions by unescaping identifiers and collapsing whitespace.
  */
 
+import {
+  skipBracketedGroup,
+  skipQuotedString
+} from '../parser/source-search.js';
 import { tokenizeCssValue } from '../parser/tokenizer.js';
 import { resolveUnicodeEscape } from '../utilities.js';
 import { shortenNumericText } from '../value/numbers.js';
 
 import { minifyAttributeSelectors } from './attribute-selectors.js';
+import { unwrapSingleArgumentIsFunctions } from './selectors.js';
+
+/**
+ * Converts legacy pseudo-elements to their single-colon spelling without
+ * changing text inside strings, attribute selectors, or escaped identifiers.
+ *
+ * @param  {string} selector  The selector containing legacy pseudo-elements.
+ * @return {string}           The selector with recognized pseudo-elements shortened.
+ */
+function normalizeLegacyPseudoElements (selector) {
+  const legacyPseudoElements = new Set(['before', 'after', 'first-letter', 'first-line']);
+  let normalized = '';
+  let index = 0;
+  while (index < selector.length) {
+    const character = selector[index];
+    if (character === '"' || character === '\'') {
+      const stringEndIndex = skipQuotedString(selector, index);
+      normalized += selector.slice(index, stringEndIndex);
+      index = stringEndIndex;
+      continue;
+    }
+    if (character === '[') {
+      const bracketEndIndex = skipBracketedGroup(selector, index);
+      normalized += selector.slice(index, bracketEndIndex);
+      index = bracketEndIndex;
+      continue;
+    }
+    if (character === '\\') {
+      normalized += selector.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (selector.startsWith('::', index)) {
+      const nameStartIndex = index + 2;
+      let nameEndIndex = nameStartIndex;
+      while (nameEndIndex < selector.length) {
+        const nameCharacterCode = selector.charCodeAt(nameEndIndex);
+        const isNameCharacter = (
+          (nameCharacterCode >= 48 && nameCharacterCode <= 57) ||
+          (nameCharacterCode >= 65 && nameCharacterCode <= 90) ||
+          (nameCharacterCode >= 97 && nameCharacterCode <= 122) ||
+          nameCharacterCode === 45 ||
+          nameCharacterCode === 92 ||
+          nameCharacterCode === 95 ||
+          nameCharacterCode >= 128
+        );
+        if (!isNameCharacter) {
+          break;
+        }
+        nameEndIndex++;
+      }
+      const pseudoElementName = selector.slice(nameStartIndex, nameEndIndex).toLowerCase();
+      if (legacyPseudoElements.has(pseudoElementName)) {
+        normalized += ':' + selector.slice(nameStartIndex, nameEndIndex);
+        index = nameEndIndex;
+        continue;
+      }
+    }
+    normalized += character;
+    index++;
+  }
+  return normalized;
+}
 
 /**
  * Converts CSS Unicode escape sequences in an identifier to their literal characters, preserving control characters that must remain escaped.
@@ -120,22 +187,26 @@ function normalizeSelectorWhitespace (selector) {
 
 /**
  * Rewrites every selector in a stylesheet into its whitespace-normalized form,
- * with its attribute selectors written in their shortest form, descending into
- * nested rules and the bodies of at-rules. Running this before any rule is
- * rewritten means each later pass compares, nests, and prints selectors that
- * are already written the one canonical way, so a selector that happens to be
- * spaced out in the source cannot leak that spacing into a selector the
- * minifier builds from it, and two selectors that differ only by a redundant
- * attribute flag still count as the same selector.
+ * with its attribute selectors and legacy pseudo-elements written in their
+ * shortest form, and repeated selectors removed, descending into nested rules
+ * and the bodies of at-rules. Running this before any rule is rewritten means
+ * each later pass compares, nests, and prints selectors that are already
+ * written the one canonical way, so a selector that happens to be spaced out
+ * in the source cannot leak that spacing into a selector the minifier builds
+ * from it, and two selectors that differ only by a redundant attribute flag or
+ * a double colon still count as the same selector.
  *
  * @param {Array} rules  The AST rule nodes to normalize.
  */
 function normalizeRuleSelectors (rules) {
   for (const rule of rules || []) {
     if (rule?.selectors?.length) {
-      rule.selectors = rule.selectors.map((selector) => {
-        return minifyAttributeSelectors(normalizeSelectorWhitespace(selector));
+      const hasSiblingSelectors = rule.selectors.length > 1;
+      const normalizedSelectors = rule.selectors.map((selector) => {
+        const spacingNormalized = minifyAttributeSelectors(normalizeSelectorWhitespace(selector));
+        return unwrapSingleArgumentIsFunctions(normalizeLegacyPseudoElements(spacingNormalized), hasSiblingSelectors);
       });
+      rule.selectors = [...new Set(normalizedSelectors)];
     }
     normalizeRuleSelectors(rule?.rules);
     normalizeRuleSelectors(rule?.declarations);
@@ -296,6 +367,7 @@ export {
   clearNormalizedMediaCache,
   containsIEHack,
   normalizeLayerNames,
+  normalizeLegacyPseudoElements,
   normalizeMedia,
   normalizeRuleSelectors,
   normalizeSupports,

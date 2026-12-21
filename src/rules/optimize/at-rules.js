@@ -400,19 +400,16 @@ function findRepeatedMediaIndex (rules, mediaIndex) {
     return -1;
   }
   const query = normalizeMedia(rules[mediaIndex].media);
-  let earlierIndex = -1;
   for (let scanIndex = mediaIndex - 1; scanIndex >= 0; scanIndex--) {
     const candidate = rules[scanIndex];
     if (candidate.type === 'media' && normalizeMedia(candidate.media) === query) {
-      earlierIndex = scanIndex;
-      continue;
+      return scanIndex;
     }
-    if (REORDERABLE_ENTRY_TYPES.has(candidate.type)) {
-      continue;
+    if (!REORDERABLE_ENTRY_TYPES.has(candidate.type)) {
+      break;
     }
-    break;
   }
-  return earlierIndex;
+  return -1;
 }
 
 /**
