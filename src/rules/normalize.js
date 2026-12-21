@@ -7,7 +7,10 @@ import {
   skipQuotedString
 } from '../parser/source-search.js';
 import { tokenizeCssValue } from '../parser/tokenizer.js';
-import { resolveUnicodeEscape } from '../utilities.js';
+import {
+  isWhitespaceCharacterCode,
+  resolveUnicodeEscape
+} from '../utilities.js';
 import { shortenNumericText } from '../value/numbers.js';
 
 import { minifyAttributeSelectors } from './attribute-selectors.js';
@@ -120,11 +123,31 @@ function unescapeSelector (selector) {
 }
 
 /**
- * Matches a single whitespace character.
+ * The characters a descendant combinator's space is never written next to:
+ * the comma between selectors and the explicit combinators, which already
+ * separate what is on either side of them. The empty string stands for the
+ * start or end of the selector, which a space is never written at either.
  *
- * @type {RegExp}
+ * @type {string}
  */
-const WHITESPACE_CHARACTER = /\s/;
+const SPACE_ABSORBING_CHARACTERS = ',>+~';
+
+/**
+ * Determines whether a character code opens a quoted string.
+ *
+ * @param  {number}  characterCode  The UTF-16 code unit of the character.
+ * @return {boolean}                True when the character is a quote.
+ */
+function isQuoteCharacterCode (characterCode) {
+  return characterCode === 0x22 || characterCode === 0x27;
+}
+
+/**
+ * The UTF-16 code unit of the backslash that starts an escape.
+ *
+ * @type {number}
+ */
+const BACKSLASH_CHARACTER_CODE = 0x5c;
 
 /**
  * Collapses every run of whitespace in a selector down to the single space a
@@ -132,57 +155,56 @@ const WHITESPACE_CHARACTER = /\s/;
  * inside a quoted string, or written as an escape, is copied through untouched:
  * there it is part of the value being matched rather than a combinator.
  *
+ * The text between two runs of whitespace is copied as one slice, so a
+ * selector is rebuilt from a few pieces rather than one character at a time.
+ *
  * @param  {string} selector  The raw selector string.
  * @return {string}           The selector with its combinator whitespace normalized.
  */
 function normalizeSelectorWhitespace (selector) {
   let normalized = '';
-  let quoteDelimiter = '';
+  let copiedUpTo = 0;
   let index = 0;
   while (index < selector.length) {
-    const character = selector[index];
-    if (quoteDelimiter) {
-      if (character === '\\') {
-        normalized += selector.slice(index, index + 2);
-        index += 2;
-        continue;
-      }
-      if (character === quoteDelimiter) {
-        quoteDelimiter = '';
-      }
-      normalized += character;
-      index++;
+    const characterCode = selector.charCodeAt(index);
+    if (isQuoteCharacterCode(characterCode)) {
+      index = skipQuotedString(selector, index);
       continue;
     }
-    if (character === '"' || character === '\'') {
-      quoteDelimiter = character;
-      normalized += character;
-      index++;
-      continue;
-    }
-    if (character === '\\') {
-      normalized += selector.slice(index, index + 2);
+    if (characterCode === BACKSLASH_CHARACTER_CODE) {
       index += 2;
       continue;
     }
-    if (WHITESPACE_CHARACTER.test(character)) {
-      while (index < selector.length && WHITESPACE_CHARACTER.test(selector[index])) {
-        index++;
-      }
-      const previousCharacter = normalized[normalized.length - 1] || '';
-      const nextCharacter = selector[index] || '';
-      if (
-        !',>+~'.includes(previousCharacter) &&
-        !',>+~'.includes(nextCharacter)
-      ) {
-        normalized += ' ';
-      }
+    if (!isWhitespaceCharacterCode(characterCode)) {
+      index++;
       continue;
     }
-    normalized += character;
-    index++;
+    normalized += selector.slice(copiedUpTo, index);
+    while (index < selector.length && isWhitespaceCharacterCode(selector.charCodeAt(index))) {
+      index++;
+    }
+    copiedUpTo = index;
+    if (writesDescendantSpace(normalized.at(-1) || '', selector[index] || '')) {
+      normalized += ' ';
+    }
   }
-  return normalized.trim();
+  return (normalized + selector.slice(copiedUpTo)).trim();
+}
+
+/**
+ * Reports whether a run of whitespace between two characters is a descendant
+ * combinator that needs its single space, rather than whitespace beside a
+ * comma, an explicit combinator, or either end of the selector.
+ *
+ * @param  {string}  previousCharacter  The character before the whitespace, or an empty string at the start.
+ * @param  {string}  nextCharacter      The character after the whitespace, or an empty string at the end.
+ * @return {boolean}                    True when the whitespace is written as a single space.
+ */
+function writesDescendantSpace (previousCharacter, nextCharacter) {
+  return (
+    !SPACE_ABSORBING_CHARACTERS.includes(previousCharacter) &&
+    !SPACE_ABSORBING_CHARACTERS.includes(nextCharacter)
+  );
 }
 
 /**
@@ -206,7 +228,8 @@ function normalizeRuleSelectors (rules) {
         const spacingNormalized = minifyAttributeSelectors(normalizeSelectorWhitespace(selector));
         return unwrapSingleArgumentIsFunctions(normalizeLegacyPseudoElements(spacingNormalized), hasSiblingSelectors);
       });
-      rule.selectors = [...new Set(normalizedSelectors)];
+      // A lone selector has nothing to repeat
+      rule.selectors = hasSiblingSelectors ? [...new Set(normalizedSelectors)] : normalizedSelectors;
     }
     normalizeRuleSelectors(rule?.rules);
     normalizeRuleSelectors(rule?.declarations);

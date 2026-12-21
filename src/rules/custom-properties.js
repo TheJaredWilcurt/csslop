@@ -95,15 +95,27 @@ function markTokensInsideFunctions (tokens) {
 }
 
 /**
+ * Matches a character that can be written as a `*` or `/` operator.
+ *
+ * @type {RegExp}
+ */
+// An asterisk or a forward slash
+const MULTIPLICATIVE_OPERATOR_PATTERN = /[*/]/;
+
+/**
  * Removes the whitespace on either side of a `*` or `/` inside a function in a
  * custom property value, so that `calc(var(--y) * 2)` becomes `calc(var(--y)*2)`.
  * The value is read token by token, so only whitespace that separates an
- * operator from its neighbors is touched.
+ * operator from its neighbors is touched. A value without either operator has
+ * no such whitespace, so it is not tokenized at all.
  *
  * @param  {string} value  The whitespace-collapsed custom property value.
  * @return {string}        The value with the spaces around its operators removed.
  */
 function removeSpacesAroundMultiplicativeOperators (value) {
+  if (!MULTIPLICATIVE_OPERATOR_PATTERN.test(value)) {
+    return value;
+  }
   const tokens = tokenizeCssValue(value);
   const insideFunctions = markTokensInsideFunctions(tokens);
   return tokens.map((token, index) => {
@@ -203,12 +215,17 @@ function hasSameTokenBoundaries (tokens, rewrittenTokens) {
  * is walked token by token: only the tokens that state a number are rewritten,
  * leaving strings, urls, and hash tokens exactly as the author wrote them. A
  * dimension or percentage inside a function may also use scientific notation,
- * since its unit keeps it a `<number>`.
+ * since its unit keeps it a `<number>`. A value without any digit holds no
+ * number, so it is not tokenized at all.
  *
  * @param  {string} value  The custom property value string.
  * @return {string}        The value with its numbers shortened.
  */
 function shortenNumbers (value) {
+  // Every number, dimension, and percentage token holds a decimal digit
+  if (!/\d/.test(value)) {
+    return value;
+  }
   const tokens = tokenizeCssValue(value);
   const insideFunctions = markTokensInsideFunctions(tokens);
   const rewritten = tokens

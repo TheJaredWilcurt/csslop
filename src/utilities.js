@@ -60,8 +60,33 @@ function isWhitespaceCharacter (character) {
   return (/\s/).test(character);
 }
 
+/**
+ * Determines whether a character code is one of the whitespace code points a
+ * `\s` regular expression matches, so text scanned one character code at a
+ * time is never turned into strings or run through a regular expression.
+ *
+ * @param  {number}  characterCode  The UTF-16 code unit of the character.
+ * @return {boolean}                True when the character is such whitespace.
+ */
+function isWhitespaceCharacterCode (characterCode) {
+  return (
+    (characterCode >= 0x09 && characterCode <= 0x0d) ||
+    characterCode === 0x20 ||
+    characterCode === 0xa0 ||
+    (characterCode >= 0x2000 && characterCode <= 0x200a) ||
+    characterCode === 0x1680 ||
+    characterCode === 0x2028 ||
+    characterCode === 0x2029 ||
+    characterCode === 0x202f ||
+    characterCode === 0x205f ||
+    characterCode === 0x3000 ||
+    characterCode === 0xfeff
+  );
+}
+
 export {
   isCustomProperty,
   isWhitespaceCharacter,
+  isWhitespaceCharacterCode,
   resolveUnicodeEscape
 };

@@ -29,6 +29,7 @@ import {
 } from './factor-parents.js';
 import {
   clearNestedBlocksSignatureCache,
+  clearRunMeasureCaches,
   countHeldBackPartialShorthandMerges,
   isPartialShorthandGuardEnforced,
   mergeByDeclarations,
@@ -87,6 +88,7 @@ function clearOptimizationCaches () {
   clearNestingParentCache();
   clearViableParentCandidateCache();
   clearNestedBlocksSignatureCache();
+  clearRunMeasureCaches();
   clearSelectorKeyCache();
   optimizedRuleListsByContent.clear();
 }

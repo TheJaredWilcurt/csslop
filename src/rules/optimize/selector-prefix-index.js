@@ -4,6 +4,11 @@
  * parent selector only visits the rules that have a chance to.
  */
 
+import {
+  findFirstPositionAtLeast,
+  removeSortedIndex
+} from './sorted-indexes.js';
+
 /**
  * Matches a character that can follow a parent selector within a selector
  * nested under it: whitespace before a descendant or explicit combinator, the
@@ -147,6 +152,113 @@ function indexNestingCandidates (entries, queriedParents) {
 }
 
 /**
+ * Lists the parent selectors a sibling entry is indexed under: those its
+ * trimmed first selector could nest under, narrowed to the parents that will
+ * be looked up when they are known.
+ *
+ * @param  {object}           entry           The sibling AST entry.
+ * @param  {Set<string>|null} queriedParents  The only parent selectors that will be looked up, or null when any may be.
+ * @return {Array<string>}                    The parent selectors the entry is indexed under.
+ */
+function listIndexedParents (entry, queriedParents) {
+  if (entry.type !== 'rule' || !entry.selectors?.length) {
+    return [];
+  }
+  const parents = collectNestingParents(entry.selectors[0].trim());
+  if (!queriedParents) {
+    return parents;
+  }
+  return parents.filter((parent) => {
+    return queriedParents.has(parent);
+  });
+}
+
+/**
+ * Removes a rule's index from the rules that could nest under a parent.
+ *
+ * @param {Map<string, (number|Array<number>)>} indexesByParent  Map of parent selector to the index, or ascending indexes, of the rules that could nest under it.
+ * @param {string}                              parent           The parent selector.
+ * @param {number}                              index            The rule's index among its siblings.
+ */
+function removeNestingCandidate (indexesByParent, parent, index) {
+  const indexes = indexesByParent.get(parent);
+  if (typeof indexes === 'number' || indexes?.length === 1) {
+    indexesByParent.delete(parent);
+  } else if (indexes) {
+    removeSortedIndex(indexes, index);
+  }
+}
+
+/**
+ * Moves a rule's index among the rules that could nest under a parent one
+ * place later, which keeps the indexes ascending as long as no index sits
+ * right after it.
+ *
+ * @param {Map<string, (number|Array<number>)>} indexesByParent  Map of parent selector to the index, or ascending indexes, of the rules that could nest under it.
+ * @param {string}                              parent           The parent selector.
+ * @param {number}                              index            The rule's index among its siblings before the move.
+ */
+function shiftNestingCandidate (indexesByParent, parent, index) {
+  const indexes = indexesByParent.get(parent);
+  if (typeof indexes === 'number') {
+    indexesByParent.set(parent, index + 1);
+  } else {
+    indexes[findFirstPositionAtLeast(indexes, index)] = index + 1;
+  }
+}
+
+/**
+ * Adds a rule's index to the rules that could nest under a parent, in its
+ * ascending place among the indexes already there.
+ *
+ * @param {Map<string, (number|Array<number>)>} indexesByParent  Map of parent selector to the index, or ascending indexes, of the rules that could nest under it.
+ * @param {string}                              parent           The parent selector.
+ * @param {number}                              index            The rule's index among its siblings.
+ */
+function insertNestingCandidate (indexesByParent, parent, index) {
+  const indexes = indexesByParent.get(parent);
+  if (indexes === undefined) {
+    indexesByParent.set(parent, index);
+  } else if (typeof indexes === 'number') {
+    indexesByParent.set(parent, indexes < index ? [indexes, index] : [index, indexes]);
+  } else {
+    indexes.splice(findFirstPositionAtLeast(indexes, index), 0, index);
+  }
+}
+
+/**
+ * Updates an index of nesting candidates after one entry of its siblings moved
+ * to an earlier index, which moved every entry from that index up to the
+ * entry's old index one place later. Only the entries that moved are
+ * reindexed, so the index reads as though it had been built again from the
+ * reordered siblings.
+ *
+ * The moved entry is taken out first, and the entries that moved along with
+ * it are shifted starting from the last, so no two of the indexes under a
+ * parent are ever the same while they are being updated.
+ *
+ * @param {Map<string, (number|Array<number>)>} indexesByParent  The index to update, in place.
+ * @param {Array}                               entries          The sibling AST entries, already reordered.
+ * @param {number}                              fromIndex        The index the entry moved from.
+ * @param {number}                              toIndex          The earlier index the entry moved to.
+ * @param {Set<string>|null}                    queriedParents   The only parent selectors that will be looked up, or null when any may be.
+ */
+function moveNestingCandidateEarlier (indexesByParent, entries, fromIndex, toIndex, queriedParents) {
+  const movedParents = listIndexedParents(entries[toIndex], queriedParents);
+  for (const parent of movedParents) {
+    removeNestingCandidate(indexesByParent, parent, fromIndex);
+  }
+  for (let index = fromIndex; index > toIndex; index--) {
+    for (const parent of listIndexedParents(entries[index], queriedParents)) {
+      shiftNestingCandidate(indexesByParent, parent, index - 1);
+    }
+  }
+  for (const parent of movedParents) {
+    insertNestingCandidate(indexesByParent, parent, toIndex);
+  }
+}
+
+/**
  * Builds a lookup of the sibling rules that could nest under a given parent
  * selector. Nesting requires every one of a rule's selectors to be the parent
  * itself, or to continue past the parent with a nesting boundary, so only the
@@ -154,15 +266,23 @@ function indexNestingCandidates (entries, queriedParents) {
  * never nest under the parent, which lets a pass skip them without changing
  * which rules it nests.
  *
- * @param  {Array}                           entries           The sibling AST entries. They must not be reordered while the lookup is in use.
- * @param  {Set<string>|null}                [queriedParents]  The only parent selectors that will be looked up, or null when any may be. Looking up any other parent finds nothing.
- * @return {function(string): Array<number>}                   Returns the ascending indexes of the rules that could nest under the parent. The list must not be changed.
+ * @param  {Array}            entries           The sibling AST entries. They must not be reordered while the lookup is in use, other than through `moveEntryEarlier`.
+ * @param  {Set<string>|null} [queriedParents]  The only parent selectors that will be looked up, or null when any may be. Looking up any other parent finds nothing.
+ * @return {object}                             The `findNestingCandidates` lookup, which returns the ascending indexes of the rules that could nest under a parent, which must not be changed, and `moveEntryEarlier`, which updates the lookup once an entry of the siblings was moved to an earlier index.
  */
 function createSelectorPrefixIndex (entries, queriedParents = null) {
   let indexesByParent = null;
-  return (parent) => {
-    indexesByParent = indexesByParent || indexNestingCandidates(entries, queriedParents);
-    return findNestingCandidateIndexes(indexesByParent, parent);
+  return {
+    findNestingCandidates: function (parent) {
+      indexesByParent = indexesByParent || indexNestingCandidates(entries, queriedParents);
+      return findNestingCandidateIndexes(indexesByParent, parent);
+    },
+    moveEntryEarlier: function (fromIndex, toIndex) {
+      // A lookup not built yet is built from the reordered siblings
+      if (indexesByParent) {
+        moveNestingCandidateEarlier(indexesByParent, entries, fromIndex, toIndex, queriedParents);
+      }
+    }
   };
 }
 

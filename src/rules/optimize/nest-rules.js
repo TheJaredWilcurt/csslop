@@ -441,7 +441,7 @@ function hoistNestingParents (rules) {
   const getWrittenProperties = createWrittenPropertiesCache();
   // Reordering never changes which rules there are, so neither do the parents
   const parentSelectors = collectHoistableParentSelectors(result);
-  let siblingIndex = createSiblingIndex(result, getWrittenProperties, parentSelectors);
+  const siblingIndex = createSiblingIndex(result, getWrittenProperties, parentSelectors);
   let parentIndex = 1;
 
   while (parentIndex < result.length) {
@@ -459,7 +459,7 @@ function hoistNestingParents (rules) {
     result.splice(parentIndex, 1);
     result.splice(earliestChildIndex, 0, parentRule);
     // The indexes no longer match the reordered siblings
-    siblingIndex = createSiblingIndex(result, getWrittenProperties, parentSelectors);
+    siblingIndex.moveEntryEarlier(parentIndex, earliestChildIndex);
     parentIndex = earliestChildIndex + 1;
   }
 
