@@ -84,9 +84,34 @@ function isWhitespaceCharacterCode (characterCode) {
   );
 }
 
+/**
+ * Matches a value's trailing `!important` flag, along with the whitespace
+ * that may be written before the `!` and between the `!` and the keyword.
+ *
+ * @type {RegExp}
+ */
+const IMPORTANT_FLAG_PATTERN = /\s*!\s*important$/i;
+
+/**
+ * Splits a declaration value into what it states and the trailing
+ * `!important` flag written with it, so the value can be rewritten and the
+ * flag put back behind it as it was written.
+ *
+ * @param  {string} value  The declaration value, possibly flagged important.
+ * @return {object}        The `statedValue` in front of the flag, and the `importantFlag` as written, or an empty string when there is none.
+ */
+function splitImportantFlag (value) {
+  const importantFlag = value.match(IMPORTANT_FLAG_PATTERN)?.[0] ?? '';
+  return {
+    statedValue: value.slice(0, value.length - importantFlag.length),
+    importantFlag
+  };
+}
+
 export {
   isCustomProperty,
   isWhitespaceCharacter,
   isWhitespaceCharacterCode,
-  resolveUnicodeEscape
+  resolveUnicodeEscape,
+  splitImportantFlag
 };

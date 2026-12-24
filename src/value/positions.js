@@ -1,6 +1,13 @@
 /**
- * @file Shortens position values: the keyword pairs of `position-area`, the keywords of `background-position`, and the separator between a layer's image and its position.
+ * @file Shortens position values: the keyword pairs of `position-area`, the offsets of position properties such as `background-position`, and the separator between a layer's image and its position.
  */
+
+import {
+  splitTopLevelCommaList,
+  splitTopLevelComponents
+} from '../parser/source-search.js';
+
+import { hasSubstitutedParts } from './shared.js';
 
 /**
  * Map of position-area two-keyword values to their single-keyword equivalents.
@@ -32,53 +39,205 @@ const POSITION_KEYWORD_TO_PERCENT = {
 };
 
 /**
- * Converts background-position keyword values to their shorter percent
- * equivalents when possible. Single Y-axis keywords (top, bottom) and
- * multi-value offset syntax (3 or 4 values) are left unchanged.
+ * The keywords that only name a horizontal edge.
  *
- * @param  {string} value  The background-position value string.
- * @return {string}        The value with keywords converted to percents where shorter.
+ * @type {Set<string>}
  */
-function convertBackgroundPositionKeywords (value) {
-  // Split on whitespace to determine the number of position parts
-  const parts = value.split(/\s+/);
+const HORIZONTAL_POSITION_KEYWORDS = new Set(['left', 'right']);
 
-  // 3 or 4 value syntax uses keyword offsets, retain keywords
-  if (parts.length >= 3) {
+/**
+ * The keywords that only name a vertical edge.
+ *
+ * @type {Set<string>}
+ */
+const VERTICAL_POSITION_KEYWORDS = new Set(['top', 'bottom']);
+
+/**
+ * The vertical offsets that a single vertical keyword states on its own, as
+ * the keyword infers a centered horizontal offset (`50% 0` is `top`).
+ *
+ * @type {Map<string, string>}
+ */
+const VERTICAL_OFFSET_TO_KEYWORD = new Map([
+  ['0', 'top'],
+  ['100%', 'bottom']
+]);
+
+/**
+ * Matches a single number, with an optional exponent and an optional unit or
+ * percent sign, which is how a length or percentage offset is written.
+ *
+ * @type {RegExp}
+ */
+const LENGTH_PERCENTAGE_PATTERN = /^[+-]?(?:\d*\.\d+|\d+)(?:e[+-]?\d+)?(?:%|[a-z]+)?$/i;
+
+/**
+ * Matches a component that is a function call, such as a `calc()` that
+ * resolves to a length or percentage offset.
+ *
+ * @type {RegExp}
+ */
+const FUNCTION_CALL_PATTERN = /^[a-z-]+\(.*\)$/is;
+
+/**
+ * The properties whose value is a comma-separated list of positions, each of
+ * which infers a centered vertical offset when only one offset is given.
+ *
+ * @type {Set<string>}
+ */
+const POSITION_PROPERTIES = new Set([
+  'background-position',
+  'mask-position',
+  'object-position',
+  'perspective-origin'
+]);
+
+/**
+ * The horizontal and vertical offsets a position states.
+ *
+ * @typedef  {object} PositionAxes
+ * @property {string} horizontal    The horizontal offset, as a keyword or a length-percentage.
+ * @property {string} vertical      The vertical offset, as a keyword or a length-percentage.
+ */
+
+/**
+ * Reports whether a component is a length or percentage offset rather than a
+ * keyword.
+ *
+ * @param  {string}  component  A component of the position.
+ * @return {boolean}            Whether the component is a length-percentage.
+ */
+function isLengthPercentageOffset (component) {
+  return LENGTH_PERCENTAGE_PATTERN.test(component) || FUNCTION_CALL_PATTERN.test(component);
+}
+
+/**
+ * Reports whether a component can state the offset along one axis, either as
+ * `center`, one of the axis' own edge keywords, or, when the components are
+ * written in the usual horizontal-then-vertical order, a length-percentage.
+ *
+ * @param  {string}      component           A component of the position.
+ * @param  {Set<string>} edgeKeywords        The edge keywords of the axis.
+ * @param  {boolean}     allowsLengthOffset  Whether a length-percentage may state the offset.
+ * @return {boolean}                         Whether the component states an offset along the axis.
+ */
+function isAxisOffset (component, edgeKeywords, allowsLengthOffset) {
+  const keyword = component.toLowerCase();
+  if (keyword === 'center' || edgeKeywords.has(keyword)) {
+    return true;
+  }
+  return allowsLengthOffset && isLengthPercentageOffset(component);
+}
+
+/**
+ * Reads the horizontal and vertical offsets of a one or two component
+ * position. A lone component infers `center` for the other axis, and a pair
+ * may be written vertical first, but only when both of them are keywords.
+ *
+ * @param  {Array<string>}     components  The whitespace-separated components of the position.
+ * @return {PositionAxes|null}             The offsets, or null when the components are not a position this reads.
+ */
+function readPositionAxes (components) {
+  if (components.length === 1) {
+    const [component] = components;
+    if (VERTICAL_POSITION_KEYWORDS.has(component.toLowerCase())) {
+      return { horizontal: 'center', vertical: component };
+    }
+    if (isAxisOffset(component, HORIZONTAL_POSITION_KEYWORDS, true)) {
+      return { horizontal: component, vertical: 'center' };
+    }
+    return null;
+  }
+  if (components.length !== 2) {
+    return null;
+  }
+  const [first, second] = components;
+  const isVerticalFirst = (
+    VERTICAL_POSITION_KEYWORDS.has(first.toLowerCase()) ||
+    HORIZONTAL_POSITION_KEYWORDS.has(second.toLowerCase())
+  );
+  const [horizontal, vertical] = isVerticalFirst ? [second, first] : [first, second];
+  const isValid = (
+    isAxisOffset(horizontal, HORIZONTAL_POSITION_KEYWORDS, !isVerticalFirst) &&
+    isAxisOffset(vertical, VERTICAL_POSITION_KEYWORDS, !isVerticalFirst)
+  );
+  if (!isValid) {
+    return null;
+  }
+  return { horizontal, vertical };
+}
+
+/**
+ * Writes an offset as the percentage its keyword stands for, and a
+ * percentage equal to the center as `50%`.
+ *
+ * @param  {string} offset  The offset, as a keyword or a length-percentage.
+ * @return {string}         The offset with its keyword written as a percentage.
+ */
+function writeOffsetAsPercent (offset) {
+  const percent = POSITION_KEYWORD_TO_PERCENT[offset.toLowerCase()];
+  if (percent !== undefined) {
+    return percent;
+  }
+  if (offset.endsWith('%') && Number(offset.slice(0, -1)) === 50) {
+    return '50%';
+  }
+  return offset;
+}
+
+/**
+ * Writes a position's offsets in the fewest characters. The vertical offset
+ * is left out when it is the `50%` a lone offset infers, and a centered
+ * position along the top or bottom edge is written as its single keyword.
+ *
+ * @param  {PositionAxes} axes  The offsets of the position.
+ * @return {string}             The shortest way of writing the position.
+ */
+function writeShortestPosition (axes) {
+  const horizontal = writeOffsetAsPercent(axes.horizontal);
+  const vertical = writeOffsetAsPercent(axes.vertical);
+  const candidates = [vertical === '50%' ? horizontal : horizontal + ' ' + vertical];
+  if (horizontal === '50%' && VERTICAL_OFFSET_TO_KEYWORD.has(vertical)) {
+    candidates.push(VERTICAL_OFFSET_TO_KEYWORD.get(vertical));
+  }
+  return candidates.reduce((shortest, candidate) => {
+    return candidate.length < shortest.length ? candidate : shortest;
+  });
+}
+
+/**
+ * Shortens a single position. A position of three or four components pairs
+ * its keywords with the offsets measured from them, so only one and two
+ * component positions are rewritten.
+ *
+ * @param  {string} position  One position of the comma-separated list.
+ * @return {string}           The position written in its shortest form.
+ */
+function minifyPosition (position) {
+  const axes = readPositionAxes(splitTopLevelComponents(position));
+  if (!axes) {
+    return position;
+  }
+  const shortened = writeShortestPosition(axes);
+  return shortened.length <= position.length ? shortened : position;
+}
+
+/**
+ * Shortens every position of a position property's comma-separated list,
+ * writing keywords as the percentages they stand for and leaving out the
+ * centered vertical offset a lone offset already infers
+ * (`10% center` -> `10%`, `right top` -> `100% 0`). A value holding a
+ * substitution may expand into any number of components, so it is kept.
+ *
+ * @param  {string} value     The position value.
+ * @param  {string} property  The CSS property name.
+ * @return {string}           The value with each position in its shortest form.
+ */
+function minifyPositionValue (value, property) {
+  if (!POSITION_PROPERTIES.has(property) || hasSubstitutedParts([value])) {
     return value;
   }
-
-  if (parts.length === 1) {
-    const keyword = parts[0].toLowerCase();
-    // Y-axis-only keywords (top, bottom) can't be expressed as a single X-axis percent
-    const isYAxisOnly = keyword === 'top' || keyword === 'bottom';
-    if (isYAxisOnly) {
-      return value;
-    }
-    if (POSITION_KEYWORD_TO_PERCENT[keyword] !== undefined) {
-      return POSITION_KEYWORD_TO_PERCENT[keyword];
-    }
-    return value;
-  }
-
-  if (parts.length === 2) {
-    const firstKeyword = parts[0].toLowerCase();
-    const secondKeyword = parts[1].toLowerCase();
-    const firstIsPositionKeyword = POSITION_KEYWORD_TO_PERCENT[firstKeyword] !== undefined;
-    const secondIsPositionKeyword = POSITION_KEYWORD_TO_PERCENT[secondKeyword] !== undefined;
-
-    if (firstIsPositionKeyword && secondIsPositionKeyword) {
-      const firstPercent = POSITION_KEYWORD_TO_PERCENT[firstKeyword];
-      const secondPercent = POSITION_KEYWORD_TO_PERCENT[secondKeyword];
-      // Collapse to single value when Y is center (50%), since a single value defaults Y to 50%
-      if (secondPercent === '50%') {
-        return firstPercent;
-      }
-      return firstPercent + ' ' + secondPercent;
-    }
-  }
-
-  return value;
+  return splitTopLevelCommaList(value).map(minifyPosition).join(',');
 }
 
 /**
@@ -146,7 +305,7 @@ function normalizeImagePositionSeparator (value) {
 }
 
 export {
-  convertBackgroundPositionKeywords,
+  minifyPositionValue,
   normalizeImagePositionSeparator,
   POSITION_AREA_SHORTHANDS
 };

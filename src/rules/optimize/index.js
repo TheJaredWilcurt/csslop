@@ -8,7 +8,7 @@ import { stringifyRule } from '../stringify.js';
 
 import {
   deduplicateKeyframes,
-  foldRepeatedMediaRules,
+  foldRepeatedGroupingBlocks,
   mergeContainerRules,
   mergeLayerRules,
   mergeMediaRules,
@@ -435,7 +435,14 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
-      return foldRepeatedMediaRules(rules);
+      return foldRepeatedGroupingBlocks(rules);
+    }
+  },
+  {
+    run: function (rules) {
+      // A block folded into a rule no longer stands between the rules around
+      // it, so rules it kept apart may now merge
+      return mergeSelectorRules(rules);
     }
   },
   {
@@ -733,7 +740,7 @@ function createRuleListForm (input) {
  * @return {Array<object>}        The merged form, followed by the folded form when folding applies.
  */
 function createRuleListForms (rules) {
-  const foldedRules = foldRepeatedMediaRules(rules);
+  const foldedRules = foldRepeatedGroupingBlocks(rules);
   if (foldedRules.length === rules.length) {
     return [createRuleListForm(rules)];
   }

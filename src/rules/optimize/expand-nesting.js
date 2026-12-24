@@ -39,7 +39,7 @@ function expandNestedRuleBodies (rules) {
     if (rule.type !== 'rule' || !(rule.declarations || []).some(isNestedRule)) {
       return rule;
     }
-    const declarations = expandPureNestedRules(rule.declarations);
+    const declarations = expandPureNestedRules(rule.declarations, true);
     const canFlattenSelf = selectorsShareSpecificity(rule.selectors) && !rule.selectors.some(containsPseudoElement);
     let encounteredNestedContent = false;
     const flattened = declarations.flatMap((entry) => {
@@ -124,14 +124,32 @@ function substituteNestingSelectors (parent, child) {
 }
 
 /**
+ * Writes out the nesting selector a parent selector implies. A selector
+ * written inside another rule's body without a `&` of its own is relative to
+ * that rule, as if it started with `& `, so `.a` nested inside `.p` stands
+ * for `& .a`, which holds a descendant combinator.
+ *
+ * @param  {string}  parent    The trimmed selector of the rule the child is nested in.
+ * @param  {boolean} isNested  Whether that rule is itself nested inside another rule's body.
+ * @return {string}            The parent selector with its implied nesting selector written out.
+ */
+function writeImpliedNestingSelector (parent, isNested) {
+  if (!isNested || containsNestingSelector(parent)) {
+    return parent;
+  }
+  return '& ' + parent;
+}
+
+/**
  * Writes a nested child selector out in full, as the selector it stands for
  * when read through its parent.
  *
  * @param  {string}      parentSelector  The selector of the rule the child is nested in.
  * @param  {string}      childSelector   The selector of the nested child rule.
+ * @param  {boolean}     isNested        Whether the parent rule is itself nested inside another rule's body.
  * @return {string|null}                 The flat selector the nested pair stands for, or null when the child cannot be written as a flat selector.
  */
-function combineNestedSelector (parentSelector, childSelector) {
+function combineNestedSelector (parentSelector, childSelector, isNested) {
   const parent = parentSelector.trim();
   const child = childSelector.trim();
   if (!child) {
@@ -139,7 +157,7 @@ function combineNestedSelector (parentSelector, childSelector) {
   }
   const leadingNestingSelector = child.startsWith('&') ? '&' : '';
   if (containsNestingSelector(child.slice(leadingNestingSelector.length))) {
-    return substituteNestingSelectors(parent, child);
+    return substituteNestingSelectors(writeImpliedNestingSelector(parent, isNested), child);
   }
   // A leading `&` names the parent itself, so it is what the parent replaces
   if (leadingNestingSelector) {
@@ -180,10 +198,11 @@ function isExpansionShorter (rule, expandedRules) {
 /**
  * Expands rules that contain only nested sub-rules into flat rules with combined selectors, enabling further merging when the combined selectors already exist elsewhere.
  *
- * @param  {Array} inputRules  The AST rule nodes to process.
- * @return {Array}             A new array of rules with pure-nested rules expanded.
+ * @param  {Array}   inputRules  The AST rule nodes to process.
+ * @param  {boolean} [isNested]  Whether the rules are nested inside another rule's body, where their selectors are relative to it.
+ * @return {Array}               A new array of rules with pure-nested rules expanded.
  */
-function expandPureNestedRules (inputRules) {
+function expandPureNestedRules (inputRules, isNested = false) {
   const rules = expandNestedRuleBodies(inputRules);
   const flatSelectors = new Set();
   for (const rule of rules) {
@@ -231,7 +250,7 @@ function expandPureNestedRules (inputRules) {
       const combinedSelectors = [];
       for (const parentSelector of rule.selectors) {
         for (const childSelector of nestedRule.selectors) {
-          const combinedSelector = combineNestedSelector(parentSelector, childSelector);
+          const combinedSelector = combineNestedSelector(parentSelector, childSelector, isNested);
           if (combinedSelector === null) {
             canExpand = false;
             break;

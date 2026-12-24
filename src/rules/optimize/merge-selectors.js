@@ -10,7 +10,7 @@ import {
 } from '../selectors.js';
 import { isNestedRule } from '../walk.js';
 
-import { canFoldMediaIntoRule } from './at-rules.js';
+import { canFoldGroupingBlockIntoRule } from './at-rules.js';
 import {
   expandToOverridableProperties,
   isImportantDeclaration,
@@ -233,9 +233,9 @@ function chooseMergePlacement (overrideIndex, earlierRule, laterRule, earlierPos
   }
   const canRiseAbove = !overrideIndex.blocksRelocation(laterRule, earlierPosition);
   const canSinkBelow = !overrideIndex.blocksRelocation(earlierRule, earlierPosition);
-  // A merged rule left right in front of a `@media` block that repeats its selector can fold that block in
-  const isFoldableMediaAfter = followingEntry?.type === 'media' && canFoldMediaIntoRule(earlierRule, followingEntry);
-  if (canRiseAbove && (isFoldableMediaAfter || !canSinkBelow)) {
+  // A merged rule left right in front of a `@media` or `@starting-style` block that repeats its selector can fold that block in
+  const isFoldableBlockAfter = Boolean(followingEntry) && canFoldGroupingBlockIntoRule(earlierRule, followingEntry);
+  if (canRiseAbove && (isFoldableBlockAfter || !canSinkBelow)) {
     return MERGE_AT_EARLIER_RULE;
   }
   if (canSinkBelow) {

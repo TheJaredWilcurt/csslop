@@ -519,6 +519,48 @@ function containsPseudoElement (selector) {
 }
 
 /**
+ * Finds the pseudo-element a selector's subject is, such as the `before` of
+ * `p:hover::before`. Pseudo-elements may only end a selector, so it is the
+ * last one in the final compound, skipping the selectors held inside the
+ * arguments of functional pseudo-classes and attribute brackets.
+ *
+ * @param  {string}      selector  The selector string to inspect.
+ * @return {string|null}           The lowercase name of the subject's pseudo-element, or null when it selects an element.
+ */
+function findSubjectPseudoElement (selector) {
+  const subjectCompound = splitCombinatorSegments(selector).at(-1) ?? '';
+  let pseudoElementName = null;
+  let index = 0;
+  while (index < subjectCompound.length) {
+    const character = subjectCompound[index];
+    if (character === '\\') {
+      // An escaped character is part of an identifier, never syntax
+      index += 2;
+    } else if (character === '(' || character === '[') {
+      const closeIndex = character === '(' ?
+        findMatchingParenthesis(subjectCompound, index) :
+        findMatchingBracket(subjectCompound, index);
+      if (closeIndex === -1) {
+        return null;
+      }
+      index = closeIndex + 1;
+    } else if (character === ':') {
+      const isDoubleColon = subjectCompound[index + 1] === ':';
+      const nameStart = index + (isDoubleColon ? 2 : 1);
+      const nameEnd = readPseudoNameEnd(subjectCompound, nameStart);
+      const pseudoName = subjectCompound.slice(nameStart, nameEnd).toLowerCase();
+      if (isDoubleColon || LEGACY_PSEUDO_ELEMENT_NAMES.has(pseudoName)) {
+        pseudoElementName = pseudoName;
+      }
+      index = Math.max(nameEnd, index + 1);
+    } else {
+      index++;
+    }
+  }
+  return pseudoElementName;
+}
+
+/**
  * Determines whether a single selector contains a top-level combinator, which
  * would make it a complex selector rather than a single compound selector.
  *
@@ -1133,6 +1175,7 @@ export {
   expandDecomposableIsCompounds,
   expandDecomposableIsSelector,
   findNextFunctionCallOutsideStrings,
+  findSubjectPseudoElement,
   flattenNestingParentIsSelector,
   getSelectorListVendors,
   hasTopLevelCombinator,

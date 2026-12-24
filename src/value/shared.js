@@ -2,6 +2,8 @@
  * @file Shared numeric formatting and unit conversion utilities used across CSS value minification.
  */
 
+import { containsIndexScopedRandomFunction } from './random.js';
+
 /**
  * Formats a number as a compact string, stripping leading zeros before decimal points (e.g. 0.5 becomes .5).
  *
@@ -210,6 +212,20 @@ function hasSubstitutedParts (parts) {
 }
 
 /**
+ * Reports whether a trailing shorthand part only repeats the part it would be
+ * inferred from, so dropping it states the same edges. A part holding a random
+ * function scoped by its index resolves differently from an identical copy,
+ * since each copy has its own index, so it never counts as a repeat.
+ *
+ * @param  {string}  inferredPart  The part the trailing part would be inferred from.
+ * @param  {string}  trailingPart  The trailing part that may be dropped.
+ * @return {boolean}               Whether the trailing part can be dropped.
+ */
+function isRedundantShorthandPart (inferredPart, trailingPart) {
+  return inferredPart === trailingPart && !containsIndexScopedRandomFunction(trailingPart);
+}
+
+/**
  * Collapses redundant CSS shorthand parts using the standard box-model
  * reduction rules: 4-value → 3-value → 2-value → 1-value.
  *
@@ -222,13 +238,13 @@ function collapseShorthandParts (parts) {
   if (hasSubstitutedParts(parts)) {
     return parts;
   }
-  if (parts.length === 4 && parts[1] === parts[3]) {
+  if (parts.length === 4 && isRedundantShorthandPart(parts[1], parts[3])) {
     parts.splice(3, 1);
   }
-  if (parts.length === 3 && parts[0] === parts[2]) {
+  if (parts.length === 3 && isRedundantShorthandPart(parts[0], parts[2])) {
     parts.splice(2, 1);
   }
-  if (parts.length === 2 && parts[0] === parts[1]) {
+  if (parts.length === 2 && isRedundantShorthandPart(parts[0], parts[1])) {
     parts.splice(1, 1);
   }
   return parts;

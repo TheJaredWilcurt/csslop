@@ -10,7 +10,7 @@ import {
 import { isCustomProperty } from '../utilities.js';
 
 import {
-  removeDefaultBorderWidth,
+  removeDefaultLineComponents,
   reorderBorderWidthBeforeStyle,
   separateOutlineStyleFromColor
 } from './border.js';
@@ -22,7 +22,7 @@ import { collapseHyphenateLimitChars } from './hyphenate-limit-chars.js';
 import { resolveInitialKeyword } from './initial-keywords.js';
 import { convertAbsoluteLengthsToPx } from './lengths.js';
 import {
-  convertBackgroundPositionKeywords,
+  minifyPositionValue,
   normalizeImagePositionSeparator
 } from './positions.js';
 import { replaceOutsideStringsAndUrls } from './segments.js';
@@ -453,9 +453,7 @@ function applyPropertyOptimizations (value, property, urlTokens) {
   value = resolveInitialKeyword(value, property);
   value = replaceWithShorterEquivalentValue(value, property);
 
-  if (property === 'background-position') {
-    value = convertBackgroundPositionKeywords(value);
-  }
+  value = minifyPositionValue(value, property);
 
   if (property === 'border') {
     value = reorderBorderWidthBeforeStyle(value);
@@ -514,9 +512,7 @@ function applyPropertyOptimizations (value, property, urlTokens) {
     value = normalizeImagePositionSeparator(value);
   }
 
-  if (property === 'border') {
-    value = removeDefaultBorderWidth(value);
-  }
+  value = removeDefaultLineComponents(value, property);
 
   if (property === 'outline') {
     value = separateOutlineStyleFromColor(value);

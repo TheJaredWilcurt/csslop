@@ -3,14 +3,17 @@
  */
 
 import { resolveCustomPropertyValues } from '../rules/custom-properties.js';
+import { resolveGeneratedContentInitialKeywords } from '../rules/generated-content.js';
 import { normalizeRuleSelectors } from '../rules/normalize.js';
 import { resolvePositionTryReferences } from '../rules/position-try.js';
 import { rewriteStyleDeclarationLists } from '../rules/walk.js';
 
 /**
  * Normalizes a stylesheet: every selector is written the canonical way, every
- * `@position-try` reference a built-in keyword can stand in for is replaced
- * by it, and every custom property holds the token stream it resolves to.
+ * `content: initial` of a `::before` or `::after` rule is written as the
+ * `none` it computes to, every `@position-try` reference a built-in keyword
+ * can stand in for is replaced by it, and every custom property holds the
+ * token stream it resolves to.
  *
  * @param  {Array}  rules    The top-level AST entries, already cleaned.
  * @param  {object} context  The minification context of the stylesheet.
@@ -18,6 +21,7 @@ import { rewriteStyleDeclarationLists } from '../rules/walk.js';
  */
 function normalizeStylesheet (rules, context) {
   normalizeRuleSelectors(rules);
+  resolveGeneratedContentInitialKeywords(rules);
   const resolvedRules = resolvePositionTryReferences(rules);
   return rewriteStyleDeclarationLists(resolvedRules, (entries) => {
     return resolveCustomPropertyValues(entries, context);

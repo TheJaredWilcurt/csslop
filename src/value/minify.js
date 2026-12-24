@@ -24,6 +24,7 @@ import {
   PUNCTUATED_COMPONENT_PROPERTIES
 } from './property-optimizations.js';
 import { isQuotesNoneEquivalent } from './quotes.js';
+import { removeDefaultRandomKeys } from './random.js';
 import { replaceOutsideStringsAndUrls } from './segments.js';
 import { formatResolvedNumber } from './shared.js';
 import {
@@ -164,6 +165,11 @@ function computeMinifiedValue (declaration) {
 
     // Collapse light-dark() when both normalized branches are identical
     value = simplifyEquivalentLightDarkFunctions(value);
+
+    // A custom property's token stream is left as written for scripts to read
+    if (!isCustomProperty(declaration.property)) {
+      value = removeDefaultRandomKeys(value);
+    }
 
     // Property-specific optimizations
     value = applyPropertyOptimizations(
