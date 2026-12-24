@@ -8,7 +8,7 @@ import { stringifyRule } from '../stringify.js';
 
 import {
   deduplicateKeyframes,
-  foldRepeatedMediaRules,
+  foldRepeatedGroupingRules,
   mergeContainerRules,
   mergeLayerRules,
   mergeMediaRules,
@@ -45,6 +45,7 @@ import {
 import {
   clearCandidateParentSelectorCache,
   nestFlatRules,
+  nestGroupingBlocksBesideNestableSiblings,
   placeNestedRulesInList
 } from './nest-rules.js';
 import {
@@ -373,6 +374,11 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
+      return foldRepeatedGroupingRules(rules);
+    }
+  },
+  {
+    run: function (rules) {
       return mergeByDeclarations(rules);
     },
     runWithCheckpoint: mergeByDeclarationsWithCheckpoint
@@ -430,12 +436,17 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
+      return nestGroupingBlocksBesideNestableSiblings(rules);
+    }
+  },
+  {
+    run: function (rules) {
       return nestFlatRules(rules);
     }
   },
   {
     run: function (rules) {
-      return foldRepeatedMediaRules(rules);
+      return foldRepeatedGroupingRules(rules);
     }
   },
   {
@@ -724,16 +735,17 @@ function createRuleListForm (input) {
 
 /**
  * Lays out the forms of a list of sibling entries the optimizer tries. A
- * `@media` block that repeats the rule before it is either merged with its
- * earlier twin, as the pipeline does by default, or folded into that rule as a
- * nested `@media`. Which form is shorter depends on the size of the selector
- * and the media query, so when folding applies both forms are tried.
+ * grouping block, such as `@media`, that repeats the rule before it is either
+ * merged with its earlier twin, as the pipeline does by default, or folded into
+ * that rule as a nested at-rule. Which form is shorter depends on the size of
+ * the selector and the at-rule's prelude, so when folding applies both forms
+ * are tried.
  *
  * @param  {Array}         rules  The AST rule nodes to optimize.
  * @return {Array<object>}        The merged form, followed by the folded form when folding applies.
  */
 function createRuleListForms (rules) {
-  const foldedRules = foldRepeatedMediaRules(rules);
+  const foldedRules = foldRepeatedGroupingRules(rules);
   if (foldedRules.length === rules.length) {
     return [createRuleListForm(rules)];
   }

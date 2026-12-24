@@ -1,6 +1,16 @@
 /**
- * @file Shortens position values: the keyword pairs of `position-area`, the keywords of `background-position`, and the separator between a layer's image and its position.
+ * @file Shortens position values: the keyword pairs of `position-area`, the offsets of `background-position` and `mask-position`, and the separator between a layer's image and its position.
  */
+
+import {
+  splitTopLevelCommaList,
+  splitTopLevelComponents
+} from '../parser/source-search.js';
+
+import {
+  hasSubstitutedParts,
+  splitImportantFlag
+} from './shared.js';
 
 /**
  * Map of position-area two-keyword values to their single-keyword equivalents.
@@ -19,66 +29,137 @@ const POSITION_AREA_SHORTHANDS = {
 };
 
 /**
- * Map from background-position keyword names to their equivalent percent values.
+ * Map from the keywords that place a layer along the horizontal axis to the
+ * percentage offsets they are equivalent to.
  *
- * @type {{[key: string]: string}}
+ * @type {Map<string, string>}
  */
-const POSITION_KEYWORD_TO_PERCENT = {
-  left: '0',
-  center: '50%',
-  right: '100%',
-  top: '0',
-  bottom: '100%'
-};
+const HORIZONTAL_POSITION_KEYWORDS = new Map([
+  ['left', '0'],
+  ['center', '50%'],
+  ['right', '100%']
+]);
 
 /**
- * Converts background-position keyword values to their shorter percent
- * equivalents when possible. Single Y-axis keywords (top, bottom) and
- * multi-value offset syntax (3 or 4 values) are left unchanged.
+ * Map from the keywords that place a layer along the vertical axis to the
+ * percentage offsets they are equivalent to.
  *
- * @param  {string} value  The background-position value string.
- * @return {string}        The value with keywords converted to percents where shorter.
+ * @type {Map<string, string>}
  */
-function convertBackgroundPositionKeywords (value) {
-  // Split on whitespace to determine the number of position parts
-  const parts = value.split(/\s+/);
+const VERTICAL_POSITION_KEYWORDS = new Map([
+  ['top', '0'],
+  ['center', '50%'],
+  ['bottom', '100%']
+]);
 
-  // 3 or 4 value syntax uses keyword offsets, retain keywords
-  if (parts.length >= 3) {
-    return value;
+/**
+ * The percentage of the vertical offset a position written with a single value
+ * infers, which is the `center` of the layer's positioning area.
+ *
+ * @type {number}
+ */
+const INFERRED_VERTICAL_PERCENTAGE = 50;
+
+/**
+ * Orders the two offsets of a two-value position into its horizontal and
+ * vertical offsets. Two keywords may be written in either order, such as
+ * `top left`, while any other pair always states the horizontal offset first.
+ *
+ * @param  {string}             firstOffset   The first offset, as written.
+ * @param  {string}             secondOffset  The second offset, as written.
+ * @return {Array<string>|null}               The horizontal and vertical offsets, or null when the pair is not a valid position.
+ */
+function orderPositionAxes (firstOffset, secondOffset) {
+  const firstKeyword = firstOffset.toLowerCase();
+  const secondKeyword = secondOffset.toLowerCase();
+  const isWrittenVerticalFirst = (
+    (firstKeyword === 'top' || firstKeyword === 'bottom') ||
+    (secondKeyword === 'left' || secondKeyword === 'right')
+  );
+  if (!isWrittenVerticalFirst) {
+    return [firstOffset, secondOffset];
   }
-
-  if (parts.length === 1) {
-    const keyword = parts[0].toLowerCase();
-    // Y-axis-only keywords (top, bottom) can't be expressed as a single X-axis percent
-    const isYAxisOnly = keyword === 'top' || keyword === 'bottom';
-    if (isYAxisOnly) {
-      return value;
-    }
-    if (POSITION_KEYWORD_TO_PERCENT[keyword] !== undefined) {
-      return POSITION_KEYWORD_TO_PERCENT[keyword];
-    }
-    return value;
+  const isKeywordPair = (
+    VERTICAL_POSITION_KEYWORDS.has(firstKeyword) &&
+    HORIZONTAL_POSITION_KEYWORDS.has(secondKeyword)
+  );
+  if (!isKeywordPair) {
+    return null;
   }
+  return [secondOffset, firstOffset];
+}
 
-  if (parts.length === 2) {
-    const firstKeyword = parts[0].toLowerCase();
-    const secondKeyword = parts[1].toLowerCase();
-    const firstIsPositionKeyword = POSITION_KEYWORD_TO_PERCENT[firstKeyword] !== undefined;
-    const secondIsPositionKeyword = POSITION_KEYWORD_TO_PERCENT[secondKeyword] !== undefined;
+/**
+ * Writes an offset as the percentage its keyword stands for along an axis,
+ * leaving any other offset as it is.
+ *
+ * @param  {string}              offset        The offset, as written.
+ * @param  {Map<string, string>} axisKeywords  The keywords of the offset's axis, mapped to their percentages.
+ * @return {string}                            The offset, with a keyword written as its percentage.
+ */
+function convertOffsetKeyword (offset, axisKeywords) {
+  return axisKeywords.get(offset.toLowerCase()) ?? offset;
+}
 
-    if (firstIsPositionKeyword && secondIsPositionKeyword) {
-      const firstPercent = POSITION_KEYWORD_TO_PERCENT[firstKeyword];
-      const secondPercent = POSITION_KEYWORD_TO_PERCENT[secondKeyword];
-      // Collapse to single value when Y is center (50%), since a single value defaults Y to 50%
-      if (secondPercent === '50%') {
-        return firstPercent;
-      }
-      return firstPercent + ' ' + secondPercent;
-    }
+/**
+ * Reports whether an offset places a layer at the center of its axis, however
+ * the percentage is spelled, such as `50%` or `50.0%`.
+ *
+ * @param  {string}  offset  The offset, with any keyword already written as its percentage.
+ * @return {boolean}         True when the offset is equivalent to `50%`.
+ */
+function isInferredVerticalOffset (offset) {
+  if (!offset.endsWith('%')) {
+    return false;
   }
+  return Number(offset.slice(0, -1)) === INFERRED_VERTICAL_PERCENTAGE;
+}
 
-  return value;
+/**
+ * Shortens a single layer's position. Keywords are written as the percentages
+ * they stand for, and a vertical offset of `center` is left out, since a
+ * position written with one value infers it. Positions of three or four values
+ * offset from an edge keyword, which a percentage cannot state, so they are
+ * left as they are, as is a single vertical keyword such as `top`, which no
+ * single horizontal offset can state.
+ *
+ * @param  {string} layer  The position of one layer.
+ * @return {string}        The shortest way of writing the same position.
+ */
+function minifyLayerPosition (layer) {
+  const offsets = splitTopLevelComponents(layer);
+  // A substituted offset may stand for any number of offsets once it is known
+  if (hasSubstitutedParts(offsets)) {
+    return layer;
+  }
+  if (offsets.length === 1) {
+    return convertOffsetKeyword(offsets[0], HORIZONTAL_POSITION_KEYWORDS);
+  }
+  if (offsets.length !== 2) {
+    return layer;
+  }
+  const axes = orderPositionAxes(offsets[0], offsets[1]);
+  if (!axes) {
+    return layer;
+  }
+  const horizontalOffset = convertOffsetKeyword(axes[0], HORIZONTAL_POSITION_KEYWORDS);
+  const verticalOffset = convertOffsetKeyword(axes[1], VERTICAL_POSITION_KEYWORDS);
+  if (isInferredVerticalOffset(verticalOffset)) {
+    return horizontalOffset;
+  }
+  return horizontalOffset + ' ' + verticalOffset;
+}
+
+/**
+ * Shortens every layer of a `background-position` or `mask-position` value,
+ * keeping any `!important` flag that follows the positions.
+ *
+ * @param  {string} value  The comma-separated layer positions, possibly flagged important.
+ * @return {string}        The value with each layer's position written as briefly as it can be.
+ */
+function minifyLayerPositions (value) {
+  const { body, importantFlag } = splitImportantFlag(value);
+  return splitTopLevelCommaList(body).map(minifyLayerPosition).join(',') + importantFlag;
 }
 
 /**
@@ -146,7 +227,7 @@ function normalizeImagePositionSeparator (value) {
 }
 
 export {
-  convertBackgroundPositionKeywords,
+  minifyLayerPositions,
   normalizeImagePositionSeparator,
   POSITION_AREA_SHORTHANDS
 };

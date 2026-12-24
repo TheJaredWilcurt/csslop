@@ -175,17 +175,43 @@ function simplifyNestedMediaRules (rules) {
 }
 
 /**
- * Reports whether a `@media` block holds only declaration-only rules that repeat the selector of the single-selector rule directly before it, so the block can be folded into that rule. Rules with nested rules are excluded, since a nested rule cannot be written inside a `@media` block in the same way.
+ * The grouping at-rules that state the same thing whether they hold a style
+ * rule or are nested inside that style rule, such as `@media print{a{color:red}}`
+ * and `a{@media print{color:red}}`, so a block that only repeats the rule
+ * before it can be folded into that rule.
  *
- * @param  {object}  rule        The rule that would receive the block.
- * @param  {object}  mediaBlock  The `@media` rule node that would be folded.
- * @return {boolean}             True when every entry of the block is a rule with the same selector as `rule` and no nested rules.
+ * @type {Set<string>}
  */
-function canFoldMediaIntoRule (rule, mediaBlock) {
-  if (rule.type !== 'rule' || rule.selectors?.length !== 1) {
+const FOLDABLE_GROUPING_RULE_TYPES = new Set([
+  'container',
+  'media',
+  'starting-style',
+  'supports'
+]);
+
+/**
+ * Reports whether an entry is a grouping at-rule that can be folded into the
+ * style rule before it, such as `@media` or `@starting-style`.
+ *
+ * @param  {object}  entry  The AST entry.
+ * @return {boolean}        True when the entry is a foldable grouping at-rule.
+ */
+function isFoldableGroupingRule (entry) {
+  return FOLDABLE_GROUPING_RULE_TYPES.has(entry?.type);
+}
+
+/**
+ * Reports whether a grouping at-rule block, such as `@media` or `@starting-style`, holds only declaration-only rules that repeat the selector of the single-selector rule directly before it, so the block can be folded into that rule. Rules with nested rules are excluded, since a nested rule cannot be written inside the block in the same way.
+ *
+ * @param  {object}  rule           The rule that would receive the block.
+ * @param  {object}  groupingBlock  The grouping at-rule node that would be folded.
+ * @return {boolean}                True when every entry of the block is a rule with the same selector as `rule` and no nested rules.
+ */
+function canFoldGroupingRuleIntoRule (rule, groupingBlock) {
+  if (rule.type !== 'rule' || rule.selectors?.length !== 1 || !isFoldableGroupingRule(groupingBlock)) {
     return false;
   }
-  const content = mediaBlock.rules || [];
+  const content = groupingBlock.rules || [];
   return content.length > 0 && content.every((child) => {
     const repeatsSelector = child.type === 'rule' && child.selectors?.length === 1 && child.selectors[0] === rule.selectors[0];
     return repeatsSelector && !(child.declarations || []).some((entry) => {
@@ -219,15 +245,15 @@ function isAlreadyInEffect (precedingEntries, declaration) {
 }
 
 /**
- * Folds a `@media` block into the rule it repeats, writing the block as a nested `@media` placed after that rule's existing declarations. The block's content keeps its order, and it stays after the rule, so the cascade is unchanged. Declarations the rule already holds in effect are left out, and when none remain the block is dropped entirely.
+ * Folds a grouping at-rule block, such as `@media`, into the rule it repeats, writing the block as a nested at-rule placed after that rule's existing declarations. The block's content keeps its order, and it stays after the rule, so the cascade is unchanged. Declarations the rule already holds in effect are left out, and when none remain the block is dropped entirely.
  *
- * @param  {object} rule        The rule that receives the nested block.
- * @param  {object} mediaBlock  The `@media` rule node whose rules all repeat `rule`'s selector.
- * @return {object}             The rule with the nested `@media` block added to its declarations, or the rule unchanged when the block adds nothing.
+ * @param  {object} rule           The rule that receives the nested block.
+ * @param  {object} groupingBlock  The grouping at-rule node whose rules all repeat `rule`'s selector.
+ * @return {object}                The rule with the nested block added to its declarations, or the rule unchanged when the block adds nothing.
  */
-function foldMediaIntoRule (rule, mediaBlock) {
+function foldGroupingRuleIntoRule (rule, groupingBlock) {
   const ruleDeclarations = rule.declarations || [];
-  const nestedDeclarations = mediaBlock.rules.flatMap((child) => {
+  const nestedDeclarations = groupingBlock.rules.flatMap((child) => {
     return child.declarations || [];
   }).filter((declaration) => {
     return !isAlreadyInEffect(ruleDeclarations, declaration);
@@ -235,25 +261,25 @@ function foldMediaIntoRule (rule, mediaBlock) {
   if (!nestedDeclarations.length) {
     return rule;
   }
-  const nestedMedia = { ...mediaBlock, rules: nestedDeclarations };
+  const nestedGroupingRule = { ...groupingBlock, rules: nestedDeclarations };
   return {
     ...rule,
-    declarations: [...ruleDeclarations, nestedMedia]
+    declarations: [...ruleDeclarations, nestedGroupingRule]
   };
 }
 
 /**
- * Folds each `@media` block that repeats the single-selector rule before it into that rule as a nested `@media`. Blocks that do not repeat the rule are left as they are.
+ * Folds each grouping at-rule block, such as `@media` or `@starting-style`, that repeats the single-selector rule before it into that rule as a nested at-rule. Blocks that do not repeat the rule are left as they are.
  *
  * @param  {Array} rules  The AST rule nodes to process.
- * @return {Array}        A new array of rules with repeated `@media` blocks folded into their preceding rules.
+ * @return {Array}        A new array of rules with repeated grouping blocks folded into their preceding rules.
  */
-function foldRepeatedMediaRules (rules) {
+function foldRepeatedGroupingRules (rules) {
   const result = [];
   for (const entry of rules) {
     const previousIndex = result.length - 1;
-    if (entry.type === 'media' && previousIndex !== -1 && canFoldMediaIntoRule(result[previousIndex], entry)) {
-      result[previousIndex] = foldMediaIntoRule(result[previousIndex], entry);
+    if (previousIndex !== -1 && canFoldGroupingRuleIntoRule(result[previousIndex], entry)) {
+      result[previousIndex] = foldGroupingRuleIntoRule(result[previousIndex], entry);
     } else {
       result.push(entry);
     }
@@ -558,10 +584,34 @@ function reorderEntriesAroundRepeatedMedia (rules, earlierIndex, mediaIndex, wri
 }
 
 /**
+ * Finds the far end of the run of `@media` blocks with the same query that
+ * sit directly next to one another, starting from a block and walking in one
+ * direction.
+ *
+ * @param  {Array}  rules       The AST rule nodes to search.
+ * @param  {number} mediaIndex  The index of the `@media` block the run starts from.
+ * @param  {number} direction   -1 to walk toward earlier entries, or 1 toward later ones.
+ * @return {number}             The index of the last block of the run in that direction.
+ */
+function findAdjacentMediaRunEnd (rules, mediaIndex, direction) {
+  const query = normalizeMedia(rules[mediaIndex].media);
+  let runEndIndex = mediaIndex;
+  while (rules[runEndIndex + direction] && isMediaWithQuery(rules[runEndIndex + direction], query)) {
+    runEndIndex += direction;
+  }
+  return runEndIndex;
+}
+
+/**
  * Moves the reorderable entries that sit between a `@media` block and an earlier
  * block with the same query above that earlier block, whenever they write no
  * property the earlier block writes. Without the move, the two blocks are
  * separated and cannot merge.
+ *
+ * Blocks with the same query that already sit directly before the earlier
+ * block, or directly after the later one, are brought along with them. An
+ * entry moved past the blocks would otherwise land inside such a run, pulling
+ * apart blocks that were already together.
  *
  * @param  {Array} rules  The AST rule nodes to process.
  * @return {Array}        A new array of rules with repeated `@media` blocks brought together where safe.
@@ -574,9 +624,11 @@ function hoistRulesAboveRepeatedMedia (rules) {
     if (earlierIndex === -1) {
       continue;
     }
-    const reorderedEntries = reorderEntriesAroundRepeatedMedia(result, earlierIndex, mediaIndex, writeLookup);
+    const firstIndex = findAdjacentMediaRunEnd(result, earlierIndex, -1);
+    const lastIndex = findAdjacentMediaRunEnd(result, mediaIndex, 1);
+    const reorderedEntries = reorderEntriesAroundRepeatedMedia(result, firstIndex, lastIndex, writeLookup);
     if (reorderedEntries) {
-      result.splice(earlierIndex, mediaIndex - earlierIndex + 1, ...reorderedEntries);
+      result.splice(firstIndex, lastIndex - firstIndex + 1, ...reorderedEntries);
     }
   }
   return result;
@@ -809,9 +861,10 @@ function reorderLayerBlocksToMatchStatement (rules) {
 }
 
 export {
-  canFoldMediaIntoRule,
+  canFoldGroupingRuleIntoRule,
   deduplicateKeyframes,
-  foldRepeatedMediaRules,
+  foldRepeatedGroupingRules,
+  isFoldableGroupingRule,
   mergeContainerRules,
   mergeLayerRules,
   mergeMediaRules,

@@ -173,15 +173,6 @@ function tryFoldCalcExpression (expression) {
 }
 
 /**
- * Matches a whole expression that scales a percentage by a plain number,
- * written either way around. Both operands are already as short as they can
- * be, so the expression is only ever squeezed, never resolved.
- *
- * @type {RegExp}
- */
-const PERCENTAGE_MULTIPLICATION = /^(?:-?(?:\d*\.\d+|\d+)%\s*\*\s*-?(?:\d*\.\d+|\d+)|-?(?:\d*\.\d+|\d+)\s*\*\s*-?(?:\d*\.\d+|\d+)%)$/;
-
-/**
  * Matches a value that is a single percentage, which is all a calculation
  * leaves behind once every term of it has resolved into one.
  *
@@ -223,10 +214,6 @@ function chooseResolvedPercentage (simplified, compactInner, match) {
  * @return {string}               The shortest way of writing what the calculation states.
  */
 function resolveCalcExpression (match, compactInner) {
-  if (PERCENTAGE_MULTIPLICATION.test(compactInner)) {
-    return compactCalculation(compactInner);
-  }
-
   const dividedPercentage = resolvePercentageDivision(compactInner);
   if (dividedPercentage) {
     return dividedPercentage;
@@ -253,11 +240,6 @@ function resolveCalcExpression (match, compactInner) {
  */
 function foldStandaloneCalc (value) {
   let inner = value.slice(5, -1).trim();
-
-  // Preserve percent-times-number expressions, only stripping whitespace around operators
-  if (PERCENTAGE_MULTIPLICATION.test(inner.replace(/\s+/g, ' ').trim())) {
-    return compactCalculation(inner);
-  }
 
   // Resolve the calculation as it was written, which is the only reading of it
   // that keeps the grouping its parentheses state. Everything below reads a

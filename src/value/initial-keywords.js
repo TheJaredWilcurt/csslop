@@ -30,7 +30,11 @@ const ZERO_INITIAL_PROPERTIES = new Set(['margin', 'padding']);
  *
  * @type {Set<string>}
  */
-const NONE_INITIAL_PROPERTIES = new Set(['margin-trim']);
+const NONE_INITIAL_PROPERTIES = new Set([
+  'margin-trim',
+  'animation-trigger',
+  'timeline-trigger-name'
+]);
 
 /**
  * Properties whose `initial` value is `auto`.
@@ -40,7 +44,21 @@ const NONE_INITIAL_PROPERTIES = new Set(['margin-trim']);
 const AUTO_INITIAL_PROPERTIES = new Set([
   'min-width',
   'min-height',
-  'hyphenate-limit-chars'
+  'hyphenate-limit-chars',
+  'forced-color-adjust',
+  'timeline-trigger-source',
+  'timeline-trigger-active-range-start',
+  'timeline-trigger-active-range-end'
+]);
+
+/**
+ * Properties whose `initial` value is `normal`.
+ *
+ * @type {Set<string>}
+ */
+const NORMAL_INITIAL_PROPERTIES = new Set([
+  'timeline-trigger-activation-range-start',
+  'timeline-trigger-activation-range-end'
 ]);
 
 /**
@@ -101,6 +119,9 @@ function resolveInitialKeyword (value, property) {
   }
   if (AUTO_INITIAL_PROPERTIES.has(property)) {
     return 'auto';
+  }
+  if (NORMAL_INITIAL_PROPERTIES.has(property)) {
+    return 'normal';
   }
   // background-color: initial should become #0000 (transparent)
   if (property === 'background-color') {

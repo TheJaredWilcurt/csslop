@@ -2,6 +2,8 @@
  * @file Shared numeric formatting and unit conversion utilities used across CSS value minification.
  */
 
+import { hasIndexScopedRandomParts } from './random.js';
+
 /**
  * Formats a number as a compact string, stripping leading zeros before decimal points (e.g. 0.5 becomes .5).
  *
@@ -210,6 +212,29 @@ function hasSubstitutedParts (parts) {
 }
 
 /**
+ * Matches the `!important` flag at the end of a value, along with any
+ * whitespace before it.
+ *
+ * @type {RegExp}
+ */
+const TRAILING_IMPORTANT_FLAG_PATTERN = /\s*!\s*important$/i;
+
+/**
+ * Separates a value from the `!important` flag that may follow it, so the
+ * value can be read component by component and the flag put back afterward.
+ *
+ * @param  {string} value  The value, possibly flagged important.
+ * @return {object}        The `body` of the value and its `importantFlag`, which is empty when it has none.
+ */
+function splitImportantFlag (value) {
+  const importantFlag = value.match(TRAILING_IMPORTANT_FLAG_PATTERN)?.[0] ?? '';
+  return {
+    body: value.slice(0, value.length - importantFlag.length),
+    importantFlag
+  };
+}
+
+/**
  * Collapses redundant CSS shorthand parts using the standard box-model
  * reduction rules: 4-value → 3-value → 2-value → 1-value.
  *
@@ -219,7 +244,7 @@ function hasSubstitutedParts (parts) {
  * @return {Array}        The same array, mutated with redundant entries removed.
  */
 function collapseShorthandParts (parts) {
-  if (hasSubstitutedParts(parts)) {
+  if (hasSubstitutedParts(parts) || hasIndexScopedRandomParts(parts)) {
     return parts;
   }
   if (parts.length === 4 && parts[1] === parts[3]) {
@@ -244,5 +269,6 @@ export {
   normalizeScaleComponent,
   parseAlphaString,
   parseAngleToDegrees,
-  roundCompactNumber
+  roundCompactNumber,
+  splitImportantFlag
 };
