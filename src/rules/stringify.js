@@ -35,9 +35,57 @@ import {
   containsNestingSelector,
   flattenNestingParentIsSelector,
   mergeAdjacentWherePseudoClasses,
-  processIsSelector
+  processIsSelector,
+  referenceParentSelectorsWithNesting
 } from './selectors.js';
 import { isNestedRule } from './walk.js';
+
+/**
+ * Where a rule is written relative to the style rules around it, which decides
+ * what the nesting selector `&` of a nested rule stands for.
+ *
+ * @typedef  {object}      RuleNesting
+ * @property {string|null} parentSelectorList  The minified selector list of the style rule the rule is nested in, when `&` can stand in for a copy of it.
+ * @property {boolean}     isAbsolute          Whether the rule's own selectors mean the same written anywhere, rather than relative to a rule around it.
+ */
+
+/**
+ * The nesting of a rule written outside any style rule, or inside a grouping
+ * at-rule that is itself outside one, whose selectors are absolute.
+ *
+ * @type {RuleNesting}
+ */
+const TOP_LEVEL_NESTING = {
+  parentSelectorList: null,
+  isAbsolute: true
+};
+
+/**
+ * The nesting of a rule whose selectors are relative to something that its
+ * nested rules cannot spell out, such as the scoping root of an `@scope`.
+ *
+ * @type {RuleNesting}
+ */
+const RELATIVE_NESTING = {
+  parentSelectorList: null,
+  isAbsolute: false
+};
+
+/**
+ * Describes the nesting of the rules nested in a style rule. Their `&` stands
+ * for the style rule's selector list, which can only be spelled out as written
+ * when that list is absolute.
+ *
+ * @param  {RuleNesting} nesting       The nesting of the style rule.
+ * @param  {string}      selectorList  The style rule's minified selector list.
+ * @return {RuleNesting}               The nesting of the rules nested in the style rule.
+ */
+function describeNestedRuleNesting (nesting, selectorList) {
+  return {
+    parentSelectorList: nesting.isAbsolute ? selectorList : null,
+    isAbsolute: false
+  };
+}
 
 /**
  * Renders an array of CSS declaration objects as a minified semicolon-separated string.
@@ -141,13 +189,14 @@ function normalizeImportSupports (importStatement) {
 /**
  * Recursively stringifies child rules into a concatenated minified CSS string.
  *
- * @param  {Array}  rules    The child AST rule nodes to stringify.
- * @param  {object} context  The minification context.
- * @return {string}          The concatenated minified CSS for all child rules.
+ * @param  {Array}       rules      The child AST rule nodes to stringify.
+ * @param  {object}      context    The minification context.
+ * @param  {RuleNesting} [nesting]  Where the child rules are written relative to the style rules around them.
+ * @return {string}                 The concatenated minified CSS for all child rules.
  */
-function stringifyChildRules (rules, context) {
+function stringifyChildRules (rules, context, nesting = TOP_LEVEL_NESTING) {
   const ruleStrings = (rules || []).map((childRule) => {
-    return stringifyRule(childRule, context);
+    return stringifyRule(childRule, context, nesting);
   }).filter(Boolean);
   return removeRedundantLayerStatementSemicolon(ruleStrings).join('');
 }
@@ -201,11 +250,12 @@ function holdsStyleDeclarations (entries) {
  * When the at-rule is nested inside a style rule, its body may hold the
  * declarations that style the selected elements, followed by nested rules.
  *
- * @param  {Array}  entries  The entries of the at-rule body.
- * @param  {object} context  The minification context.
- * @return {string}          The minified body, without its braces.
+ * @param  {Array}       entries    The entries of the at-rule body.
+ * @param  {object}      context    The minification context.
+ * @param  {RuleNesting} [nesting]  Where the at-rule is written relative to the style rules around it.
+ * @return {string}                 The minified body, without its braces.
  */
-function stringifyGroupingRuleBody (entries, context) {
+function stringifyGroupingRuleBody (entries, context, nesting = TOP_LEVEL_NESTING) {
   const declarations = (entries || []).filter((entry) => {
     return entry.type === 'declaration' && entry.property;
   });
@@ -217,7 +267,7 @@ function stringifyGroupingRuleBody (entries, context) {
       return stringifyStyleDeclaration(declaration, context);
     })
     .join(';');
-  return joinDeclarationsAndNestedRules(renderedDeclarations, stringifyChildRules(childRules, context));
+  return joinDeclarationsAndNestedRules(renderedDeclarations, stringifyChildRules(childRules, context, nesting));
 }
 
 /**
@@ -566,11 +616,12 @@ function getMinifiedSelectorList (selectors, isNestingParent) {
 /**
  * Converts a parsed CSS AST rule node into a minified CSS string, dispatching to specialized handlers for each rule type including selectors, `@media`, `@keyframes`, `@layer`, and other at-rules.
  *
- * @param  {object} rule     The AST rule node to stringify.
- * @param  {object} context  The minification context with registered custom property data.
- * @return {string}          The minified CSS string for this rule, or an empty string if the rule is empty.
+ * @param  {object}      rule       The AST rule node to stringify.
+ * @param  {object}      context    The minification context with registered custom property data.
+ * @param  {RuleNesting} [nesting]  Where the rule is written relative to the style rules around it.
+ * @return {string}                 The minified CSS string for this rule, or an empty string if the rule is empty.
  */
-function stringifyRule (rule, context) {
+function stringifyRule (rule, context, nesting = TOP_LEVEL_NESTING) {
   if (rule.type === 'rule') {
     let declarations = rule.declarations || [];
 
@@ -579,11 +630,17 @@ function stringifyRule (rule, context) {
     }
 
     let output = [];
+    let nestedRuleNesting = RELATIVE_NESTING;
     if (rule.selectors?.length) {
       const isNestingParent = declarations.some((declaration) => {
         return declaration.type === 'rule';
       });
-      output.push(getMinifiedSelectorList(rule.selectors, isNestingParent));
+      let selectorList = getMinifiedSelectorList(rule.selectors, isNestingParent);
+      if (nesting.parentSelectorList) {
+        selectorList = referenceParentSelectorsWithNesting(selectorList, nesting.parentSelectorList);
+      }
+      nestedRuleNesting = describeNestedRuleNesting(nesting, selectorList);
+      output.push(selectorList);
     }
     output.push('{');
 
@@ -613,7 +670,7 @@ function stringifyRule (rule, context) {
       .join(';');
 
     let renderedNested = nestedRules.map((nestedRule) => {
-      return stringifyRule(nestedRule, context);
+      return stringifyRule(nestedRule, context, nestedRuleNesting);
     }).join('');
 
     output.push(joinDeclarationsAndNestedRules(renderedDeclarations, renderedNested));
@@ -633,7 +690,7 @@ function stringifyRule (rule, context) {
     } else {
       separator = ' ';
     }
-    const children = stringifyGroupingRuleBody(rule.rules, context);
+    const children = stringifyGroupingRuleBody(rule.rules, context, nesting);
     if (!children) {
       return '';
     }
@@ -641,7 +698,7 @@ function stringifyRule (rule, context) {
   }
 
   if (rule.type === 'starting-style') {
-    const children = stringifyGroupingRuleBody(rule.rules, context);
+    const children = stringifyGroupingRuleBody(rule.rules, context, nesting);
     if (!children) {
       return '';
     }
@@ -651,7 +708,8 @@ function stringifyRule (rule, context) {
   if (rule.type === 'scope') {
     // Collapse whitespace around "to" keyword in @scope condition
     const scope = (rule.scope || '').trim().replace(/\s+to\s+/g, 'to ');
-    const children = stringifyGroupingRuleBody(rule.rules, context);
+    // A rule inside `@scope` is relative to its scoping root, which `&` stands for
+    const children = stringifyGroupingRuleBody(rule.rules, context, RELATIVE_NESTING);
     if (!children) {
       return '';
     }
@@ -660,7 +718,7 @@ function stringifyRule (rule, context) {
 
   if (rule.type === 'supports') {
     let supports = normalizeSupports(rule.supports);
-    let children = stringifyGroupingRuleBody(rule.rules, context);
+    let children = stringifyGroupingRuleBody(rule.rules, context, nesting);
     if (!children) {
       return '';
     }
@@ -747,7 +805,7 @@ function stringifyRule (rule, context) {
     // An anonymous layer has no name to separate from the at-rule name
     const layerSeparator = layerNames ? ' ' : '';
     if (rule.rules && rule.rules.length) {
-      return '@layer' + layerSeparator + layerNames + '{' + stringifyGroupingRuleBody(rule.rules, context) + '}';
+      return '@layer' + layerSeparator + layerNames + '{' + stringifyGroupingRuleBody(rule.rules, context, nesting) + '}';
     } else {
       return '@layer' + layerSeparator + layerNames + ';';
     }
@@ -771,7 +829,7 @@ function stringifyRule (rule, context) {
       .replace(/\s+\)/g, ')');
     // Convert min-width/max-width to range syntax (e.g. min-width:768px → width>=768px)
     container = container.replace(/min-width:(\d+px)/gi, 'width>=$1').replace(/max-width:(\d+px)/gi, 'width<=$1');
-    let children = stringifyGroupingRuleBody(rule.rules, context);
+    let children = stringifyGroupingRuleBody(rule.rules, context, nesting);
     if (!children) {
       return '';
     }

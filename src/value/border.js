@@ -1,6 +1,13 @@
 /**
- * @file Rewrites `border` and `outline` values into their shortest canonical form, stating the width before the style and dropping the default width.
+ * @file Rewrites `border` and `outline` values into their shortest canonical form, stating the width before the style and dropping the default components.
  */
+
+import { splitTopLevelComponents } from '../parser/source-search.js';
+
+import {
+  hasSubstitutedParts,
+  splitImportantFlag
+} from './shared.js';
 
 /**
  * Matches the keywords that state a border line style.
@@ -43,15 +50,45 @@ function reorderBorderWidthBeforeStyle (value) {
 }
 
 /**
- * Removes the default `medium` line width from a `border` value, since the
- * shorthand resets an unstated width to it anyway.
+ * The components a `border` shorthand resets every part it leaves unstated to:
+ * the `medium` line width, the `none` line style, and the `currentcolor` color.
  *
- * @param  {string} value  The `border` value.
- * @return {string}        The value without its default line width.
+ * @type {Set<string>}
  */
-function removeDefaultBorderWidth (value) {
-  // Match the medium keyword and the whitespace that separates it from the next component
-  return value.replace(/\bmedium\s+/g, '');
+const DEFAULT_BORDER_COMPONENTS = new Set(['medium', 'none', 'currentcolor']);
+
+/**
+ * The shortest `border` value that states every part at its default, used when
+ * every component of a value turns out to be a default.
+ *
+ * @type {string}
+ */
+const ALL_DEFAULT_BORDER_VALUE = 'none';
+
+/**
+ * Removes the components of a `border` value that state their part's default
+ * (`medium`, `none`, or `currentcolor`), since the shorthand resets an unstated
+ * part to it anyway. A value made only of defaults becomes `none`. A value with
+ * a substituted component is left as it is, since the substitution may stand
+ * for any of the parts.
+ *
+ * @param  {string} value  The `border` value, possibly flagged important.
+ * @return {string}        The value without its default components.
+ */
+function removeDefaultBorderComponents (value) {
+  const { body, importantFlag } = splitImportantFlag(value);
+  const components = splitTopLevelComponents(body);
+  if (hasSubstitutedParts(components)) {
+    return value;
+  }
+  const statedComponents = components.filter((component) => {
+    return !DEFAULT_BORDER_COMPONENTS.has(component.toLowerCase());
+  });
+  if (statedComponents.length === components.length) {
+    return value;
+  }
+  const statedValue = statedComponents.join(' ') || ALL_DEFAULT_BORDER_VALUE;
+  return statedValue + importantFlag;
 }
 
 /**
@@ -79,7 +116,7 @@ function separateOutlineStyleFromColor (value) {
 }
 
 export {
-  removeDefaultBorderWidth,
+  removeDefaultBorderComponents,
   reorderBorderWidthBeforeStyle,
   separateOutlineStyleFromColor
 };

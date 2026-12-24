@@ -39,7 +39,7 @@ function expandNestedRuleBodies (rules) {
     if (rule.type !== 'rule' || !(rule.declarations || []).some(isNestedRule)) {
       return rule;
     }
-    const declarations = expandPureNestedRules(rule.declarations);
+    const declarations = expandPureNestedRules(rule.declarations, true);
     const canFlattenSelf = selectorsShareSpecificity(rule.selectors) && !rule.selectors.some(containsPseudoElement);
     let encounteredNestedContent = false;
     const flattened = declarations.flatMap((entry) => {
@@ -110,12 +110,20 @@ function shortenRepeatedNestingSelector (parentSelector, childSelector) {
  * so a parent that would fuse into its neighbors, such as the `ul` of `.x&`,
  * refuses to flatten instead of becoming `.xul`.
  *
- * @param  {string}      parent  The trimmed selector of the rule the child is nested in.
- * @param  {string}      child   The trimmed selector of the nested child rule.
- * @return {string|null}         The flat selector, or null when it cannot be written without `:is()`.
+ * A parent nested in a rule of its own and written without `&` is relative
+ * to that rule, as though written after `& `, so it holds a descendant
+ * combinator even though none is written: `.b>&` under `.a` under `.p`
+ * matches an `.a` inside a `.p` whose parent is a `.b`, while `.b>.a`
+ * under `.p` also needs the `.b` itself to sit inside the `.p`.
+ *
+ * @param  {string}      parent            The trimmed selector of the rule the child is nested in.
+ * @param  {string}      child             The trimmed selector of the nested child rule.
+ * @param  {boolean}     isParentRelative  Whether the parent is itself nested in a rule, so its selector is relative to that rule.
+ * @return {string|null}                   The flat selector, or null when it cannot be written without `:is()`.
  */
-function substituteNestingSelectors (parent, child) {
-  if (hasTopLevelCombinator(parent) || containsPseudoElement(parent)) {
+function substituteNestingSelectors (parent, child, isParentRelative) {
+  const holdsImpliedDescendantCombinator = isParentRelative && !containsNestingSelector(parent);
+  if (holdsImpliedDescendantCombinator || hasTopLevelCombinator(parent) || containsPseudoElement(parent)) {
     return null;
   }
   const wrappedParent = ':is(' + parent + ')';
@@ -127,11 +135,12 @@ function substituteNestingSelectors (parent, child) {
  * Writes a nested child selector out in full, as the selector it stands for
  * when read through its parent.
  *
- * @param  {string}      parentSelector  The selector of the rule the child is nested in.
- * @param  {string}      childSelector   The selector of the nested child rule.
- * @return {string|null}                 The flat selector the nested pair stands for, or null when the child cannot be written as a flat selector.
+ * @param  {string}      parentSelector    The selector of the rule the child is nested in.
+ * @param  {string}      childSelector     The selector of the nested child rule.
+ * @param  {boolean}     isParentRelative  Whether the parent is itself nested in a rule, so its selector is relative to that rule.
+ * @return {string|null}                   The flat selector the nested pair stands for, or null when the child cannot be written as a flat selector.
  */
-function combineNestedSelector (parentSelector, childSelector) {
+function combineNestedSelector (parentSelector, childSelector, isParentRelative) {
   const parent = parentSelector.trim();
   const child = childSelector.trim();
   if (!child) {
@@ -139,7 +148,7 @@ function combineNestedSelector (parentSelector, childSelector) {
   }
   const leadingNestingSelector = child.startsWith('&') ? '&' : '';
   if (containsNestingSelector(child.slice(leadingNestingSelector.length))) {
-    return substituteNestingSelectors(parent, child);
+    return substituteNestingSelectors(parent, child, isParentRelative);
   }
   // A leading `&` names the parent itself, so it is what the parent replaces
   if (leadingNestingSelector) {
@@ -180,10 +189,11 @@ function isExpansionShorter (rule, expandedRules) {
 /**
  * Expands rules that contain only nested sub-rules into flat rules with combined selectors, enabling further merging when the combined selectors already exist elsewhere.
  *
- * @param  {Array} inputRules  The AST rule nodes to process.
- * @return {Array}             A new array of rules with pure-nested rules expanded.
+ * @param  {Array}   inputRules      The AST rule nodes to process.
+ * @param  {boolean} [isNestedBody]  Whether the rules are nested in a style rule, so their selectors are relative to it.
+ * @return {Array}                   A new array of rules with pure-nested rules expanded.
  */
-function expandPureNestedRules (inputRules) {
+function expandPureNestedRules (inputRules, isNestedBody = false) {
   const rules = expandNestedRuleBodies(inputRules);
   const flatSelectors = new Set();
   for (const rule of rules) {
@@ -231,7 +241,7 @@ function expandPureNestedRules (inputRules) {
       const combinedSelectors = [];
       for (const parentSelector of rule.selectors) {
         for (const childSelector of nestedRule.selectors) {
-          const combinedSelector = combineNestedSelector(parentSelector, childSelector);
+          const combinedSelector = combineNestedSelector(parentSelector, childSelector, isNestedBody);
           if (combinedSelector === null) {
             canExpand = false;
             break;

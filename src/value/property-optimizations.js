@@ -10,7 +10,7 @@ import {
 import { isCustomProperty } from '../utilities.js';
 
 import {
-  removeDefaultBorderWidth,
+  removeDefaultBorderComponents,
   reorderBorderWidthBeforeStyle,
   separateOutlineStyleFromColor
 } from './border.js';
@@ -22,9 +22,13 @@ import { collapseHyphenateLimitChars } from './hyphenate-limit-chars.js';
 import { resolveInitialKeyword } from './initial-keywords.js';
 import { convertAbsoluteLengthsToPx } from './lengths.js';
 import {
-  convertBackgroundPositionKeywords,
+  minifyLayerPositions,
   normalizeImagePositionSeparator
 } from './positions.js';
+import {
+  hasIndexScopedRandomParts,
+  removeDefaultRandomKeys
+} from './random.js';
 import { replaceOutsideStringsAndUrls } from './segments.js';
 import { reorderShadowHexColors } from './shadow.js';
 import {
@@ -53,6 +57,38 @@ const TIME_PROPERTIES = new Set([
   'animation',
   'animation-duration',
   'animation-delay'
+]);
+
+/**
+ * Properties whose value is a comma-separated list of one `<position>` per
+ * image layer.
+ *
+ * @type {Set<string>}
+ */
+const LAYER_POSITION_PROPERTIES = new Set([
+  'background-position',
+  'mask-position',
+  '-webkit-mask-position'
+]);
+
+/**
+ * Shorthands that set the width, style, and color of one or more border edges,
+ * resetting whichever of the three they leave unstated.
+ *
+ * @type {Set<string>}
+ */
+const BORDER_LINE_SHORTHAND_PROPERTIES = new Set([
+  'border',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'border-block',
+  'border-block-start',
+  'border-block-end',
+  'border-inline',
+  'border-inline-start',
+  'border-inline-end'
 ]);
 
 /**
@@ -369,6 +405,10 @@ function removeTrailingZeroTranslateComponents (value) {
 function collapseScaleValue (value) {
   // Split scale value on whitespace into individual axis components
   const parts = value.split(/\s+/).filter(Boolean).map(normalizeScaleComponent);
+  // Dropping a repeated axis would re-index a random function drawn per index
+  if (hasIndexScopedRandomParts(parts)) {
+    return parts.join(' ');
+  }
   if (parts.length === 2 && parts[0] === parts[1]) {
     return parts[0];
   }
@@ -424,6 +464,8 @@ function collapseBorderRadiusValue (value) {
  * @return {string}            The value with property-specific optimizations applied.
  */
 function applyPropertyOptimizations (value, property, urlTokens) {
+  value = removeDefaultRandomKeys(value);
+
   if (property === 'font-weight' && isUnicodeCharset()) {
     value = convertFontWeightKeywords(value);
   }
@@ -453,8 +495,8 @@ function applyPropertyOptimizations (value, property, urlTokens) {
   value = resolveInitialKeyword(value, property);
   value = replaceWithShorterEquivalentValue(value, property);
 
-  if (property === 'background-position') {
-    value = convertBackgroundPositionKeywords(value);
+  if (LAYER_POSITION_PROPERTIES.has(property)) {
+    value = minifyLayerPositions(value);
   }
 
   if (property === 'border') {
@@ -514,8 +556,8 @@ function applyPropertyOptimizations (value, property, urlTokens) {
     value = normalizeImagePositionSeparator(value);
   }
 
-  if (property === 'border') {
-    value = removeDefaultBorderWidth(value);
+  if (BORDER_LINE_SHORTHAND_PROPERTIES.has(property)) {
+    value = removeDefaultBorderComponents(value);
   }
 
   if (property === 'outline') {

@@ -2,9 +2,15 @@
  * @file Nests flat rules under a preceding rule whose selector their own selector starts with, so CSS nesting writes the shared part once.
  */
 
-import { findTopLevelDelimiter } from '../../parser/source-search.js';
+import {
+  findTopLevelDelimiter,
+  skipBracketedGroup,
+  skipParenthesizedGroup,
+  skipQuotedString
+} from '../../parser/source-search.js';
 import { isWhitespaceCharacter } from '../../utilities.js';
 
+import { isFoldableGroupingRule } from './at-rules.js';
 import {
   getEntryWrittenLeafProperties,
   propertySetsOverlap
@@ -184,7 +190,59 @@ function computeCandidateParentSelectors (childSelector) {
     }
     boundaryIndex = findTopLevelDelimiter(childSelector, PARENT_BOUNDARY_CHARACTERS, boundaryIndex + 1);
   }
+  for (const continuationIndex of findCompoundContinuationIndexes(childSelector)) {
+    candidates.add(childSelector.slice(0, continuationIndex));
+  }
   return candidates;
+}
+
+/**
+ * The characters that start a simple selector continuing the compound before
+ * it: a class, an id, or an attribute selector, each of which nests under the
+ * part of the compound before it as `&.x`, `&#x`, or `&[x]`.
+ *
+ * @type {Set<string>}
+ */
+const COMPOUND_CONTINUATION_CHARACTERS = new Set(['.', '#', '[']);
+
+/**
+ * Finds every top-level position of a selector where a class, id, or
+ * attribute selector continues the compound selector written right before it,
+ * such as the `[` of `.nav button[aria-expanded]`. The part of the selector in
+ * front of such a position can act as its nesting parent. A position that
+ * starts a compound of its own, after whitespace or a combinator, or that
+ * starts the selector, continues nothing.
+ *
+ * @param  {string}        childSelector  The trimmed child selector.
+ * @return {Array<number>}                The indexes where a compound continuation starts.
+ */
+function findCompoundContinuationIndexes (childSelector) {
+  const continuationIndexes = [];
+  let index = 0;
+  while (index < childSelector.length) {
+    const character = childSelector[index];
+    const previousCharacter = childSelector[index - 1];
+    const continuesCompound = (
+      COMPOUND_CONTINUATION_CHARACTERS.has(character) &&
+      index > 0 &&
+      !PARENT_BOUNDARY_CHARACTERS.includes(previousCharacter)
+    );
+    if (continuesCompound) {
+      continuationIndexes.push(index);
+    }
+    if (character === '\\') {
+      index += 2;
+    } else if (character === '"' || character === '\'') {
+      index = skipQuotedString(childSelector, index);
+    } else if (character === '(') {
+      index = skipParenthesizedGroup(childSelector, index);
+    } else if (character === '[') {
+      index = skipBracketedGroup(childSelector, index);
+    } else {
+      index++;
+    }
+  }
+  return continuationIndexes;
 }
 
 /**
@@ -588,12 +646,96 @@ function nestFlatRules (rules) {
   return result;
 }
 
+/**
+ * Reads the style rule a grouping block holds when it holds nothing else, and
+ * that rule has a single selector to nest other rules under.
+ *
+ * @param  {object}      groupingBlock  The grouping at-rule node, such as a `@media` block.
+ * @return {object|null}                The block's sole style rule, or null when it holds anything else.
+ */
+function readSoleStyleRule (groupingBlock) {
+  const content = groupingBlock.rules || [];
+  if (content.length !== 1) {
+    return null;
+  }
+  const [soleRule] = content;
+  const isSingleSelectorRule = soleRule.type === 'rule' && soleRule.selectors?.length === 1;
+  return isSingleSelectorRule ? soleRule : null;
+}
+
+/**
+ * Reports whether an entry is a style rule whose every selector nests under a
+ * parent selector as a distinct child of it.
+ *
+ * @param  {object|undefined} entry           The sibling entry, if there is one.
+ * @param  {string}           parentSelector  The parent selector.
+ * @return {boolean}                          True when the entry nests under the parent.
+ */
+function nestsStrictlyUnderParent (entry, parentSelector) {
+  return entry?.type === 'rule' && isStrictlyNestableUnderParent(entry, createNestedSelectorMatcher(parentSelector));
+}
+
+/**
+ * Rewrites a grouping block that holds a single style rule as that style rule
+ * holding the block, as `@media print{.a{color:red}}` becomes
+ * `.a{@media print{color:red}}`. Both apply the same declarations to the same
+ * elements under the same condition, and are written with the same characters.
+ *
+ * @param  {object} groupingBlock  The grouping at-rule node.
+ * @param  {object} soleRule       The style rule the block holds.
+ * @return {object}                The style rule, with the block nested inside it.
+ */
+function nestGroupingBlockInSoleRule (groupingBlock, soleRule) {
+  return {
+    ...soleRule,
+    declarations: [{ ...groupingBlock, rules: soleRule.declarations || [] }]
+  };
+}
+
+/**
+ * Turns each grouping block, such as `@media`, that holds a single style rule
+ * inside out, when a sibling right next to it could nest under that rule. The
+ * rule then hosts both the block and the sibling, so their shared selector is
+ * written once: `@media print{.a{color:red}}.a:hover{color:tan}` can be
+ * written as `.a{@media print{color:red}&:hover{color:tan}}`. A block whose
+ * rule no sibling nests under is left as it is, since turning it inside out
+ * saves nothing on its own.
+ *
+ * @param  {Array} rules  The sibling AST entries.
+ * @return {Array}        The entries, with every such grouping block nested in its rule.
+ */
+function nestGroupingBlocksBesideNestableSiblings (rules) {
+  let nestedAnyBlock = false;
+  const result = rules.map((entry, index) => {
+    if (!isFoldableGroupingRule(entry)) {
+      return entry;
+    }
+    const soleRule = readSoleStyleRule(entry);
+    if (!soleRule) {
+      return entry;
+    }
+    const parentSelector = soleRule.selectors[0];
+    const hasNestableNeighbor = (
+      nestsStrictlyUnderParent(rules[index - 1], parentSelector) ||
+      nestsStrictlyUnderParent(rules[index + 1], parentSelector)
+    );
+    if (!hasNestableNeighbor) {
+      return entry;
+    }
+    nestedAnyBlock = true;
+    return nestGroupingBlockInSoleRule(entry, soleRule);
+  });
+  // The common pass nests nothing, which leaves the list as it was
+  return nestedAnyBlock ? result : rules;
+}
+
 export {
   clearCandidateParentSelectorCache,
   collectCandidateParentSelectors,
   createNestedSelectorMatcher,
   isSelectorWhitespace,
   nestFlatRules,
+  nestGroupingBlocksBesideNestableSiblings,
   placeNestedRulesInList,
   selectorsShareNestingParent
 };

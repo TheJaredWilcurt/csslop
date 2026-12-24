@@ -954,6 +954,75 @@ function selectsNestingParentItself (nestedSelector) {
 }
 
 /**
+ * Reads the subject compound of a selector, the one after its final top-level
+ * combinator, which names the element the selector styles.
+ *
+ * @param  {string} selector  The selector string to inspect.
+ * @return {string}           The subject compound, or an empty string for an empty selector.
+ */
+function readSubjectCompound (selector) {
+  const compounds = splitTopLevel(selector.trim(), COMPOUND_SELECTOR_BOUNDARIES).filter(Boolean);
+  return compounds.at(-1) ?? '';
+}
+
+/**
+ * Finds the index just past a group (a functional pseudo-class argument or an
+ * attribute selector) opened at the given index, or the end of the compound
+ * when the group never closes.
+ *
+ * @param  {string} compound   The compound selector being scanned.
+ * @param  {number} openIndex  The index of the opening parenthesis or bracket.
+ * @return {number}            The index immediately after the group.
+ */
+function skipCompoundGroup (compound, openIndex) {
+  let closeIndex;
+  if (compound[openIndex] === '(') {
+    closeIndex = findMatchingParenthesis(compound, openIndex);
+  } else {
+    closeIndex = findMatchingBracket(compound, openIndex);
+  }
+  if (closeIndex === -1) {
+    return compound.length;
+  }
+  return closeIndex + 1;
+}
+
+/**
+ * Reads the pseudo-element a selector styles, meaning the last pseudo-element
+ * of its subject compound, as `before` in `p:hover::before` or `marker` in
+ * `li::before::marker`. A pseudo-element inside a functional pseudo-class
+ * argument, as in `:has(::before)`, is not what the selector styles.
+ *
+ * @param  {string}      selector  The selector string to inspect.
+ * @return {string|null}           The lowercase name of the styled pseudo-element, or null when the selector styles an element.
+ */
+function readSubjectPseudoElement (selector) {
+  const compound = readSubjectCompound(selector);
+  let pseudoElement = null;
+  let index = 0;
+  while (index < compound.length) {
+    const character = compound[index];
+    if (character === '(' || character === '[') {
+      index = skipCompoundGroup(compound, index);
+    } else if (character === '\\') {
+      index += 2;
+    } else if (character === ':') {
+      const isDoubleColon = compound[index + 1] === ':';
+      const nameStart = index + (isDoubleColon ? 2 : 1);
+      const nameEnd = readPseudoNameEnd(compound, nameStart);
+      const pseudoName = compound.slice(nameStart, nameEnd).toLowerCase();
+      if (isDoubleColon || LEGACY_PSEUDO_ELEMENT_NAMES.has(pseudoName)) {
+        pseudoElement = pseudoName;
+      }
+      index = Math.max(nameEnd, index + 1);
+    } else {
+      index++;
+    }
+  }
+  return pseudoElement;
+}
+
+/**
  * Writes every nesting selector `&` of a selector as the given replacement,
  * leaving any ampersand written inside a string as it is.
  *
@@ -967,6 +1036,126 @@ function replaceNestingSelectors (selector, replacement) {
       return isNestingSelectorToken(token) ? replacement : token.text;
     })
     .join('');
+}
+
+/**
+ * The functional pseudo-classes whose argument is a selector list that the
+ * nesting selector `&` can stand in, since `&` matches exactly what the parent
+ * selector list matches, with the same specificity as its most specific
+ * selector, the way these pseudo-classes weigh their own arguments.
+ *
+ * @type {Array<string>}
+ */
+const NESTING_REFERENCE_PSEUDO_CLASS_CALLS = [':is(', ':where(', ':not(', ':has('];
+
+/**
+ * Finds the next functional pseudo-class whose selector list argument may
+ * refer to the parent rule through `&`.
+ *
+ * @param  {string} selector  The selector string to scan.
+ * @param  {number} start     The index to start scanning from.
+ * @return {number}           The index of the next such pseudo-class, or -1 if none remains.
+ */
+function findNextNestingReferencePseudoClass (selector, start) {
+  const indexes = NESTING_REFERENCE_PSEUDO_CLASS_CALLS.map((functionCall) => {
+    return findNextFunctionCallOutsideStrings(selector, functionCall, start);
+  }).filter((index) => {
+    return index !== -1;
+  });
+  return indexes.length ? Math.min(...indexes) : -1;
+}
+
+/**
+ * Replaces the copy of every parent selector found in a selector list argument
+ * with a single `&`, written where the first of them was. The copies are only
+ * replaced when every parent selector is among the arguments, since `&` stands
+ * for the whole parent selector list.
+ *
+ * @param  {Array<string>} selectorArguments  The selectors of the argument list.
+ * @param  {Array<string>} parentSelectors    The selectors of the parent rule.
+ * @return {Array<string>}                    The argument selectors, with the parent's copies replaced by `&`.
+ */
+function referenceParentInArguments (selectorArguments, parentSelectors) {
+  const parentPositions = parentSelectors.map((parentSelector) => {
+    return selectorArguments.indexOf(parentSelector);
+  });
+  if (parentPositions.includes(-1)) {
+    return selectorArguments;
+  }
+  const referencePosition = Math.min(...parentPositions);
+  return selectorArguments.flatMap((selectorArgument, position) => {
+    if (position === referencePosition) {
+      return ['&'];
+    }
+    return parentPositions.includes(position) ? [] : [selectorArgument];
+  });
+}
+
+/**
+ * Replaces the copies of the parent selector list written inside the
+ * selector list arguments of a nested selector's `:is()`, `:where()`, `:not()`,
+ * and `:has()` with `&`, at any depth.
+ *
+ * @param  {string}        selector         The nested selector.
+ * @param  {Array<string>} parentSelectors  The selectors of the parent rule.
+ * @return {string}                         The selector, referring to the parent through `&`.
+ */
+function referenceParentInSelector (selector, parentSelectors) {
+  let result = '';
+  let index = 0;
+  let pseudoClassIndex = findNextNestingReferencePseudoClass(selector, index);
+  while (pseudoClassIndex !== -1) {
+    const openIndex = selector.indexOf('(', pseudoClassIndex);
+    const closeIndex = findMatchingParenthesis(selector, openIndex);
+    if (closeIndex === -1) {
+      break;
+    }
+    const selectorArguments = splitTopLevelCommaList(selector.slice(openIndex + 1, closeIndex)).map((selectorArgument) => {
+      return referenceParentInSelector(selectorArgument, parentSelectors);
+    });
+    result += selector.slice(index, openIndex + 1) + referenceParentInArguments(selectorArguments, parentSelectors).join(',') + ')';
+    index = closeIndex + 1;
+    pseudoClassIndex = findNextNestingReferencePseudoClass(selector, index);
+  }
+  return result + selector.slice(index);
+}
+
+/**
+ * Reports whether the nesting selector `&` can stand in for a copy of a parent
+ * selector list. A pseudo-element never matches through `&`, and a parent
+ * selector that refers to its own parent means something else once written
+ * inside the nested rule. Replacing the copy has to save characters, too.
+ *
+ * @param  {Array<string>} parentSelectors  The selectors of the parent rule.
+ * @return {boolean}                        True when `&` can replace a copy of the parent selectors.
+ */
+function canReferenceParentSelectors (parentSelectors) {
+  const isReferable = parentSelectors.every((parentSelector) => {
+    return !containsPseudoElement(parentSelector) && !containsNestingSelector(parentSelector);
+  });
+  return isReferable && parentSelectors.join(',').length > '&'.length;
+}
+
+/**
+ * Rewrites a nested rule's minified selector list so every copy of its parent
+ * rule's selector list written inside an `:is()`, `:where()`, `:not()`, or
+ * `:has()` refers to the parent through the one-character `&` instead, as in
+ * `.a{.b:has(.a){…}}` → `.a{.b:has(&){…}}`. The parent selector list has to be
+ * one that means the same written anywhere, rather than one relative to a
+ * rule of its own.
+ *
+ * @param  {string} selectorList        The nested rule's minified selector list.
+ * @param  {string} parentSelectorList  The parent rule's minified selector list.
+ * @return {string}                     The selector list, referring to the parent through `&` where it can.
+ */
+function referenceParentSelectorsWithNesting (selectorList, parentSelectorList) {
+  const parentSelectors = splitTopLevelCommaList(parentSelectorList);
+  if (!canReferenceParentSelectors(parentSelectors)) {
+    return selectorList;
+  }
+  return splitTopLevelCommaList(selectorList).map((selector) => {
+    return referenceParentInSelector(selector, parentSelectors);
+  }).join(',');
 }
 
 /**
@@ -1140,6 +1329,8 @@ export {
   mergeAdjacentWherePseudoClasses,
   PSEUDO_CLASSES_REQUIRING_ARGUMENTS,
   processIsSelector,
+  readSubjectPseudoElement,
+  referenceParentSelectorsWithNesting,
   replaceNestingSelectors,
   selectsNestingParentItself,
   unwrapSingleArgumentIsFunctions
