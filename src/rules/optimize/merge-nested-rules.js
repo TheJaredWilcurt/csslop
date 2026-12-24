@@ -8,6 +8,7 @@ import {
   compareSpecificity,
   maxSelectorSpecificity
 } from './specificity.js';
+import { holdsSameEntries } from './syntax-tree.js';
 
 /**
  * Builds a normalized signature of a rule's declaration body, or null when the
@@ -95,19 +96,37 @@ function combineNestedRuleBodies (first, second) {
 }
 
 /**
+ * Merges the consecutive nested rules held in the body of a nested rule,
+ * copying the rule only when its body changed.
+ *
+ * @param  {object} declaration  An entry of a parent rule's body.
+ * @return {object}              The entry, or a copy of it holding the merged body.
+ */
+function mergeNestedRuleBody (declaration) {
+  if (declaration.type !== 'rule' || !declaration.declarations) {
+    return declaration;
+  }
+  const declarations = mergeConsecutiveNestedRules(declaration.declarations);
+  if (declarations === declaration.declarations) {
+    return declaration;
+  }
+  return {
+    ...declaration,
+    declarations
+  };
+}
+
+/**
  * Recursively merges consecutive nested rules within a declaration list when
  * they share identical bodies and specificity, combining their selector lists.
+ * A list with nothing to merge is handed back as it is, so the passes after
+ * this one can tell that nothing changed.
  *
  * @param  {Array} declarations  The declaration/nested-rule entries of a parent rule.
  * @return {Array}               The declaration list with mergeable nested rules combined.
  */
 function mergeConsecutiveNestedRules (declarations) {
-  const recursed = declarations.map((declaration) => {
-    if (declaration.type === 'rule' && declaration.declarations) {
-      return { ...declaration, declarations: mergeConsecutiveNestedRules(declaration.declarations) };
-    }
-    return declaration;
-  });
+  const recursed = declarations.map(mergeNestedRuleBody);
 
   const result = [];
   for (const declaration of recursed) {
@@ -129,26 +148,43 @@ function mergeConsecutiveNestedRules (declarations) {
     }
     result.push(declaration);
   }
-  return result;
+  // Every merge replaces or drops an entry, so a list holding the same entries merged nothing
+  return holdsSameEntries(result, declarations) ? declarations : result;
+}
+
+/**
+ * Merges the mergeable nested rules within one entry of a list: the body of a
+ * style rule, or every rule of an `@media` or `@layer` block. The entry is
+ * copied only when something merged, rather than rewritten in place.
+ *
+ * @param  {object} rule  The AST entry.
+ * @return {object}       The entry, or a copy of it holding the merged rules.
+ */
+function mergeNestedRulesOfEntry (rule) {
+  if (rule.type === 'rule' && rule.declarations) {
+    const declarations = mergeConsecutiveNestedRules(rule.declarations);
+    return declarations === rule.declarations ? rule : { ...rule, declarations };
+  }
+  if ((rule.type === 'media' || rule.type === 'layer') && rule.rules) {
+    const nestedRules = mergeIdenticalNestedRules(rule.rules);
+    return nestedRules === rule.rules ? rule : { ...rule, rules: nestedRules };
+  }
+  return rule;
 }
 
 /**
  * Merges mergeable nested rules within every rule's body across the stylesheet,
  * recursing into `@media` and `@layer` blocks. Top-level rules are not merged
- * here, since only nested (comma-grouped) selectors share specificity.
+ * here, since only nested (comma-grouped) selectors share specificity. Every
+ * change is written as a new entry, and a list with nothing to merge is
+ * handed back as it is, so the change shows in the list that is returned.
  *
  * @param  {Array} rules  The AST rule nodes to process.
  * @return {Array}        The rules with mergeable nested rules combined.
  */
 function mergeIdenticalNestedRules (rules) {
-  for (const rule of rules) {
-    if (rule.type === 'rule' && rule.declarations) {
-      rule.declarations = mergeConsecutiveNestedRules(rule.declarations);
-    } else if ((rule.type === 'media' || rule.type === 'layer') && rule.rules) {
-      rule.rules = mergeIdenticalNestedRules(rule.rules);
-    }
-  }
-  return rules;
+  const mergedRules = rules.map(mergeNestedRulesOfEntry);
+  return holdsSameEntries(mergedRules, rules) ? rules : mergedRules;
 }
 
 export {

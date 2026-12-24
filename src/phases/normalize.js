@@ -6,23 +6,26 @@ import { resolveCustomPropertyValues } from '../rules/custom-properties.js';
 import { resolveGeneratedContentInitialKeywords } from '../rules/generated-content.js';
 import { normalizeRuleSelectors } from '../rules/normalize.js';
 import { resolvePositionTryReferences } from '../rules/position-try.js';
+import { unnestStyleRules } from '../rules/unnest.js';
 import { rewriteStyleDeclarationLists } from '../rules/walk.js';
 
 /**
- * Normalizes a stylesheet: every selector is written the canonical way, every
- * `content: initial` of a `::before` or `::after` rule is written as the
- * `none` it computes to, every `@position-try` reference a built-in keyword
- * can stand in for is replaced by it, and every custom property holds the
- * token stream it resolves to.
+ * Normalizes a stylesheet: every nested style rule that has an exact flat form
+ * is written flat, so the optimization passes only nest what pays off, every
+ * selector is written the canonical way, every `content: initial` of a
+ * `::before` or `::after` rule is written as the `none` it computes to, every
+ * `@position-try` reference a built-in keyword can stand in for is replaced by
+ * it, and every custom property holds the token stream it resolves to.
  *
  * @param  {Array}  rules    The top-level AST entries, already cleaned.
  * @param  {object} context  The minification context of the stylesheet.
  * @return {Array}           The normalized top-level entries.
  */
 function normalizeStylesheet (rules, context) {
-  normalizeRuleSelectors(rules);
-  resolveGeneratedContentInitialKeywords(rules);
-  const resolvedRules = resolvePositionTryReferences(rules);
+  const flatRules = unnestStyleRules(rules);
+  normalizeRuleSelectors(flatRules);
+  resolveGeneratedContentInitialKeywords(flatRules);
+  const resolvedRules = resolvePositionTryReferences(flatRules);
   return rewriteStyleDeclarationLists(resolvedRules, (entries) => {
     return resolveCustomPropertyValues(entries, context);
   });
