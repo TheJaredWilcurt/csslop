@@ -2,7 +2,7 @@
   "name": "@thejaredwilcurt/csslop",
   "main": "index.js",
   "type": "module",
-  "version": "0.0.82",
+  "version": "0.0.83",
   "description": "Experimental CSS minification",
   "scripts": {
     "prestart": "node ./scripts/pre/start.js",
@@ -26,7 +26,7 @@
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/lang-css": "^6.3.1",
-    "@codemirror/view": "^6.44.4",
+    "@codemirror/view": "^6.44.5",
     "@eslint/js": "^10.0.1",
     "@node-projects/css-parser": "^5.2.0",
     "@stylistic/eslint-plugin": "^6.1.1",
@@ -36,7 +36,7 @@
     "eslint-config-tjw-import-x": "^1.0.2",
     "eslint-config-tjw-jsdoc": "^2.0.1",
     "eslint-plugin-import-x": "^4.20.4",
-    "eslint-plugin-jsdoc": "^65.9.3",
+    "eslint-plugin-jsdoc": "^65.10.0",
     "fflate": "^0.8.4",
     "globals": "^17.15.1",
     "pretty-ms": "^10.0.0",

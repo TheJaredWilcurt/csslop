@@ -21,6 +21,7 @@ import {
 } from './reordering.js';
 import { createSiblingIndex } from './sibling-index.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
+import { holdsSameEntries } from './syntax-tree.js';
 
 /**
  * Matches the part of a child selector that follows its parent when that part
@@ -753,17 +754,36 @@ function nestFlatRuleList (rules) {
     }
     result.push(rule);
   }
-  for (const rule of result) {
-    if (rule.type === 'rule' && rule.declarations) {
-      const innerRules = rule.declarations.filter((declaration) => {
-        return declaration.type === 'rule';
-      });
-      if (innerRules.length > 0) {
-        rule.declarations = placeNestedRules(rule.declarations, nestFlatRules(innerRules));
-      }
-    }
+  return result.map(nestRulesWithinRuleBody);
+}
+
+/**
+ * Nests the rules held in a rule's body under one another, the way
+ * `nestFlatRules` nests a list of sibling rules. The rule is copied only when
+ * its body changed, rather than rewritten in place, so every change made while
+ * nesting shows in the list of rules handed back.
+ *
+ * @param  {object} rule  The AST entry.
+ * @return {object}       The entry, or a copy of it holding the nested body.
+ */
+function nestRulesWithinRuleBody (rule) {
+  if (rule.type !== 'rule' || !rule.declarations) {
+    return rule;
   }
-  return result;
+  const innerRules = rule.declarations.filter((declaration) => {
+    return declaration.type === 'rule';
+  });
+  if (!innerRules.length) {
+    return rule;
+  }
+  const declarations = placeNestedRules(rule.declarations, nestFlatRules(innerRules));
+  if (holdsSameEntries(declarations, rule.declarations)) {
+    return rule;
+  }
+  return {
+    ...rule,
+    declarations
+  };
 }
 
 export {

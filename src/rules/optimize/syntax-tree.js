@@ -60,4 +60,29 @@ function cloneSyntaxTree (value) {
   return copy;
 }
 
-export { cloneSyntaxTree };
+/**
+ * Reports whether two lists hold the very same entries in the same order. A
+ * pass that writes every change it makes as a new list entry, rather than
+ * rewriting an entry in place, has changed nothing when the list it returns
+ * holds the same entries as the list it was handed.
+ *
+ * @param  {Array}   first   The first list of AST entries.
+ * @param  {Array}   second  The second list of AST entries.
+ * @return {boolean}         True when both lists hold the same entries.
+ */
+function holdsSameEntries (first, second) {
+  if (first === second) {
+    return true;
+  }
+  if (first.length !== second.length) {
+    return false;
+  }
+  return first.every((entry, index) => {
+    return entry === second[index];
+  });
+}
+
+export {
+  cloneSyntaxTree,
+  holdsSameEntries
+};

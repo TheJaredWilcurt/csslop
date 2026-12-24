@@ -9,20 +9,22 @@ import { resolvePositionTryReferences } from '../rules/position-try.js';
 import { rewriteStyleDeclarationLists } from '../rules/walk.js';
 
 /**
- * Normalizes a stylesheet: every selector is written the canonical way, every
- * `content: initial` of a `::before` or `::after` rule is written as the
- * `none` it computes to, every `@position-try` reference a built-in keyword
- * can stand in for is replaced by it, and every custom property holds the
- * token stream it resolves to.
+ * Normalizes a stylesheet: every nested style rule that has an exact flat form
+ * is written flat, so the optimization passes only nest what pays off, every
+ * selector is written the canonical way, every `content: initial` of a
+ * `::before` or `::after` rule is written as the `none` it computes to, every
+ * `@position-try` reference a built-in keyword can stand in for is replaced by
+ * it, and every custom property holds the token stream it resolves to.
  *
  * @param  {Array}  rules    The top-level AST entries, already cleaned.
  * @param  {object} context  The minification context of the stylesheet.
  * @return {Array}           The normalized top-level entries.
  */
 function normalizeStylesheet (rules, context) {
-  normalizeRuleSelectors(rules);
-  resolveGeneratedContentInitialKeywords(rules);
-  const resolvedRules = resolvePositionTryReferences(rules);
+  let flatRules = rules;
+  normalizeRuleSelectors(flatRules);
+  resolveGeneratedContentInitialKeywords(flatRules);
+  const resolvedRules = resolvePositionTryReferences(flatRules);
   return rewriteStyleDeclarationLists(resolvedRules, (entries) => {
     return resolveCustomPropertyValues(entries, context);
   });

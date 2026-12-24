@@ -52,7 +52,10 @@ import {
 import { clearNormalizedSelectorCache } from './selector-normalization.js';
 import { clearNestingParentCache } from './selector-prefix-index.js';
 import { clearSpecificityCache } from './specificity.js';
-import { cloneSyntaxTree } from './syntax-tree.js';
+import {
+  cloneSyntaxTree,
+  holdsSameEntries
+} from './syntax-tree.js';
 
 /**
  * Memoizes the optimized form of each list of nested entries, such as the
@@ -232,6 +235,32 @@ function prunePostMergeRules (rules) {
 }
 
 /**
+ * What every pass running `mergeSelectorRules` shares. Each merge drops one of
+ * the two rules it combines from the list, so every change shows in the list
+ * handed back, and the merging repeats until nothing more merges, so running
+ * it again on its own output changes nothing.
+ *
+ * @type {object}
+ */
+const MERGE_SELECTOR_RULES_PASS = {
+  listsEveryChange: true,
+  operation: 'mergeSelectorRules',
+  settles: true
+};
+
+/**
+ * What every pass running `removeEmptyRules` shares. Removing a rule never
+ * empties another, and an unchanged list is handed back as it is.
+ *
+ * @type {object}
+ */
+const REMOVE_EMPTY_RULES_PASS = {
+  listsEveryChange: true,
+  operation: 'removeEmptyRules',
+  settles: true
+};
+
+/**
  * The structural optimization pipeline, in the order the passes run. Only the
  * passes that may hold back a merge to keep a partial shorthand whole have a
  * `runWithCheckpoint`, which runs the pass and reports the rules it could run
@@ -239,7 +268,22 @@ function prunePostMergeRules (rules) {
  * merge back runs the same with or without the guard, so the optimizer only
  * reruns the pipeline from there.
  *
- * @type {Array<{run: function(Array, object): Array, runWithCheckpoint: (function(Array, object): object|undefined)}>}
+ * Several operations run more than once, since a later pass can give them
+ * something new to do. The rest of each pass describes when it can be skipped,
+ * as `createPassChangeLog` reads it:
+ *
+ * - `listsEveryChange`: every change the pass makes shows in the list of
+ * entries it hands back, as an entry added, dropped, moved, or replaced by a
+ * rewritten copy, so a list holding the same entries means nothing changed.
+ * A pass without it may rewrite an entry in place, so it always counts as
+ * having changed the rules.
+ * - `settles` and `operation`: running the operation again on the rules it
+ * handed back changes nothing, so a later run of the same `operation` is
+ * skipped while nothing has changed the rules since it last ran.
+ * - `onlyAfterChange`: the pass only cleans up after the pass right before it,
+ * so it is skipped when that pass changed nothing.
+ *
+ * @type {Array<{run: function(Array, object): Array, runWithCheckpoint: (function(Array, object): object|undefined), listsEveryChange: (boolean|undefined), settles: (boolean|undefined), operation: (string|undefined), onlyAfterChange: (boolean|undefined)}>}
  */
 const OPTIMIZATION_PASSES = [
   {
@@ -260,7 +304,8 @@ const OPTIMIZATION_PASSES = [
   {
     run: function (rules) {
       return removeEmptyRules(rules);
-    }
+    },
+    ...REMOVE_EMPTY_RULES_PASS
   },
   {
     run: function (rules) {
@@ -296,7 +341,8 @@ const OPTIMIZATION_PASSES = [
   {
     run: function (rules) {
       return mergeSelectorRules(rules);
-    }
+    },
+    ...MERGE_SELECTOR_RULES_PASS
   },
   {
     run: function (rules) {
@@ -311,7 +357,8 @@ const OPTIMIZATION_PASSES = [
   {
     run: function (rules) {
       return removeEmptyRules(rules);
-    }
+    },
+    ...REMOVE_EMPTY_RULES_PASS
   },
   {
     run: function (rules) {
@@ -322,7 +369,8 @@ const OPTIMIZATION_PASSES = [
     run: function (rules) {
       return mergeByDeclarations(rules);
     },
-    runWithCheckpoint: mergeByDeclarationsWithCheckpoint
+    runWithCheckpoint: mergeByDeclarationsWithCheckpoint,
+    listsEveryChange: true
   },
   {
     run: function (rules) {
@@ -332,33 +380,41 @@ const OPTIMIZATION_PASSES = [
   {
     run: function (rules) {
       return nestFlatRules(rules);
-    }
+    },
+    listsEveryChange: true
   },
   {
     run: function (rules) {
       return mergeSelectorRules(rules);
-    }
+    },
+    ...MERGE_SELECTOR_RULES_PASS
   },
   {
     run: function (rules) {
       return removeEmptyRules(rules);
-    }
+    },
+    ...REMOVE_EMPTY_RULES_PASS
   },
   {
     run: function (rules) {
       return mergeByDeclarations(rules);
     },
-    runWithCheckpoint: mergeByDeclarationsWithCheckpoint
+    runWithCheckpoint: mergeByDeclarationsWithCheckpoint,
+    listsEveryChange: true
   },
   {
     run: function (rules) {
       return prunePostMergeRules(rules);
-    }
+    },
+    // The rules were already pruned after the first merge, so only what this
+    // second merge rewrote can leave anything to prune
+    onlyAfterChange: true
   },
   {
     run: function (rules) {
       return mergeSelectorRules(rules);
-    }
+    },
+    ...MERGE_SELECTOR_RULES_PASS
   },
   {
     run: function (rules) {
@@ -368,29 +424,34 @@ const OPTIMIZATION_PASSES = [
   {
     run: function (rules) {
       return mergeSelectorRules(rules);
-    }
+    },
+    ...MERGE_SELECTOR_RULES_PASS
   },
   {
     run: function (rules) {
       return mergeIdenticalNestedRules(rules);
-    }
+    },
+    listsEveryChange: true
   },
   {
     run: function (rules) {
       return nestFlatRules(rules);
-    }
+    },
+    listsEveryChange: true
   },
   {
     run: function (rules) {
       return foldRepeatedGroupingBlocks(rules);
-    }
+    },
+    listsEveryChange: true
   },
   {
     run: function (rules) {
       // A block folded into a rule no longer stands between the rules around
       // it, so rules it kept apart may now merge
       return mergeSelectorRules(rules);
-    }
+    },
+    ...MERGE_SELECTOR_RULES_PASS
   },
   {
     run: function (rules) {
@@ -405,7 +466,8 @@ const OPTIMIZATION_PASSES = [
   {
     run: function (rules) {
       return nestFlatRules(rules);
-    }
+    },
+    listsEveryChange: true
   },
   {
     run: function (rules) {
@@ -421,9 +483,90 @@ const OPTIMIZATION_PASSES = [
 ];
 
 /**
+ * Creates the log of what the passes of one run of the pipeline changed,
+ * which tells the run when a pass can be skipped because it could not change
+ * anything. A run that starts partway through the pipeline knows nothing of
+ * the passes before it, so it treats the rules it starts from as changed.
+ *
+ * @return {object} The log's `canSkip`, `recordSkippedPass`, and `recordPass` functions.
+ */
+function createPassChangeLog () {
+  // Counts the passes that changed, or may have changed, the rules so far
+  let revision = 0;
+  let previousPassChanged = true;
+  const revisionAfterOperation = new Map();
+  return {
+    /**
+     * Reports whether a pass could not change anything, given what the passes
+     * before it changed.
+     *
+     * @param  {object}  pass  The pass about to run.
+     * @return {boolean}       True when the pass can be skipped.
+     */
+    canSkip: function (pass) {
+      if (pass.onlyAfterChange && !previousPassChanged) {
+        return true;
+      }
+      return Boolean(pass.settles) && revisionAfterOperation.get(pass.operation) === revision;
+    },
+    /**
+     * Records that a pass was skipped, which left the rules as they were.
+     */
+    recordSkippedPass: function () {
+      previousPassChanged = false;
+    },
+    /**
+     * Records what a pass that ran changed.
+     *
+     * @param {object} pass    The pass that ran.
+     * @param {Array}  input   The list of entries the pass was handed.
+     * @param {Array}  output  The list of entries the pass handed back.
+     */
+    recordPass: function (pass, input, output) {
+      previousPassChanged = !pass.listsEveryChange || !holdsSameEntries(input, output);
+      if (previousPassChanged) {
+        revision++;
+      }
+      if (pass.settles) {
+        revisionAfterOperation.set(pass.operation, revision);
+      }
+    }
+  };
+}
+
+/**
+ * Runs one pass of the pipeline. When a form is handed in, and no earlier
+ * pass held back a merge to keep a partial shorthand whole, the first pass to
+ * hold one back is recorded on the form as its `resumePoint`: the index of
+ * that pass and a copy of the rules it was handed, from which the pipeline can
+ * run again once the guard is lifted.
+ *
+ * @param  {number}      passIndex  The index of the pass within the pipeline.
+ * @param  {Array}       rules      The sibling AST entries.
+ * @param  {object}      context    The minification context used to measure the output.
+ * @param  {object|null} form       The form whose `resumePoint` is recorded, or null to record nothing.
+ * @return {Array}                  The sibling entries the pass handed back.
+ */
+function runPass (passIndex, rules, context, form) {
+  const pass = OPTIMIZATION_PASSES[passIndex];
+  if (!form || form.resumePoint || !pass.runWithCheckpoint) {
+    return pass.run(rules, context);
+  }
+  const { resumeRules, result } = pass.runWithCheckpoint(rules, context);
+  if (resumeRules) {
+    form.resumePoint = {
+      passIndex,
+      rules: resumeRules
+    };
+  }
+  return result;
+}
+
+/**
  * Applies the structural optimization pipeline to a stylesheet or grouping
  * block, starting from any pass, so merging at-rules does not leave their
- * children unoptimized.
+ * children unoptimized. A pass that could not change anything, as told by the
+ * passes before it, is skipped.
  *
  * When a form is handed in, the first pass that holds back a merge to keep a
  * partial shorthand whole is recorded on it as its `resumePoint`: the index of
@@ -437,21 +580,17 @@ const OPTIMIZATION_PASSES = [
  * @return {Array}                       The optimized sibling entries.
  */
 function runOptimizationPassesFrom (firstPassIndex, rules, context, form) {
+  const changeLog = createPassChangeLog();
   let result = rules;
   for (let passIndex = firstPassIndex; passIndex < OPTIMIZATION_PASSES.length; passIndex++) {
     const pass = OPTIMIZATION_PASSES[passIndex];
-    if (!form || form.resumePoint || !pass.runWithCheckpoint) {
-      result = pass.run(result, context);
+    if (changeLog.canSkip(pass)) {
+      changeLog.recordSkippedPass();
       continue;
     }
-    const { resumeRules, result: passResult } = pass.runWithCheckpoint(result, context);
-    if (resumeRules) {
-      form.resumePoint = {
-        passIndex,
-        rules: resumeRules
-      };
-    }
-    result = passResult;
+    const input = result;
+    result = runPass(passIndex, input, context, form);
+    changeLog.recordPass(pass, input, result);
   }
   return result;
 }
