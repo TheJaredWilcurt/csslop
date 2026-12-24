@@ -11,10 +11,8 @@ import {
 import { isWhitespaceCharacter } from '../../utilities.js';
 
 import { FOLDABLE_GROUPING_BLOCK_TYPES } from './at-rules.js';
-import {
-  getEntryWrittenLeafProperties,
-  propertySetsOverlap
-} from './declaration-writes.js';
+import { getEntryWrittenLeafProperties } from './declaration-writes.js';
+import { createEmittedRuleIndex } from './emitted-rule-index.js';
 import {
   boundPlainRuleSpecificity,
   boundsAlwaysOutrank,
@@ -318,27 +316,21 @@ function findNestingParent (emittedRules, indexBySelector, childSelector) {
  * in `.a{color:tan}.x .b{color:red}.a .c{color:gold}`, nesting `.a .c` under
  * `.a` would let `.x .b` win for an element matching both. The rules emitted
  * so far gain nested rules as nesting goes on, so what each sibling writes is
- * read from it as it is now.
+ * read from an index kept up to date as rules nest, which also finds the
+ * siblings writing a property the rule writes without visiting the rest.
  *
- * @param  {Array}   emittedRules  The rules emitted so far.
- * @param  {number}  parentIndex   The index of the parent rule within the emitted rules.
- * @param  {object}  rule          The rule that would nest under the parent.
- * @return {boolean}               True when no crossed sibling contests a property the rule writes.
+ * @param  {number}  parentIndex       The index of the parent rule within the emitted rules.
+ * @param  {object}  rule              The rule that would nest under the parent.
+ * @param  {object}  emittedRuleIndex  The index built by `createEmittedRuleIndex` for the emitted rules.
+ * @return {boolean}                   True when no crossed sibling contests a property the rule writes.
  */
-function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
+function canNestAcrossLaterSiblings (parentIndex, rule, emittedRuleIndex) {
   const movingProperties = getEntryWrittenLeafProperties(rule);
-  // The moving rule's bounds do not change while the siblings are scanned
+  // The moving rule's bounds do not change while the siblings are checked
   let movingBounds;
-  for (let index = parentIndex + 1; index < emittedRules.length; index++) {
-    const sibling = emittedRules[index];
-    if (sibling.type === 'comment') {
-      continue;
-    }
-    if (!propertySetsOverlap(movingProperties, getEntryWrittenLeafProperties(sibling))) {
-      continue;
-    }
+  for (const index of emittedRuleIndex.findOverlappingIndexesAfter(movingProperties, parentIndex)) {
     movingBounds = movingBounds === undefined ? boundPlainRuleSpecificity(rule) : movingBounds;
-    const siblingBounds = boundPlainRuleSpecificity(sibling);
+    const siblingBounds = emittedRuleIndex.getBounds(index);
     const cascadeOrderSettled = (
       boundsAlwaysOutrank(siblingBounds, movingBounds) ||
       boundsAlwaysOutrank(movingBounds, siblingBounds)
@@ -703,6 +695,13 @@ function nestFlatRuleList (rules) {
   rules = hoistNestingParents(rules);
   const result = [];
   const indexBySelector = new Map();
+  const emittedRuleIndex = createEmittedRuleIndex(result);
+
+  function nestUnderEmittedRule (parentIndex, nestedRule) {
+    appendNestedRule(result[parentIndex], nestedRule);
+    emittedRuleIndex.addNestedRuleWrites(parentIndex, nestedRule);
+  }
+
   for (const rule of rules) {
     if (rule.type !== 'rule') {
       result.push(rule);
@@ -711,11 +710,11 @@ function nestFlatRuleList (rules) {
     if (rule.selectors?.length === 1) {
       const childSelector = rule.selectors[0].trim();
       const nesting = findNestingParent(result, indexBySelector, childSelector);
-      if (nesting && canNestAcrossLaterSiblings(result, nesting.parentIndex, rule)) {
+      if (nesting && canNestAcrossLaterSiblings(nesting.parentIndex, rule, emittedRuleIndex)) {
         // The declaration lists are only ever replaced, never changed in
         // place, so the memoized facts about a list stay valid as it passes
         // from one pass to the next
-        appendNestedRule(result[nesting.parentIndex], { ...rule, selectors: [nesting.nestedSelector] });
+        nestUnderEmittedRule(nesting.parentIndex, { ...rule, selectors: [nesting.nestedSelector] });
         continue;
       }
       indexBySelector.set(childSelector, result.length);
@@ -742,8 +741,8 @@ function nestFlatRuleList (rules) {
         nestedSelectors.push(nesting.nestedSelector);
       }
 
-      if (canNestAll && commonParentIndex !== null && canNestAcrossLaterSiblings(result, commonParentIndex, rule)) {
-        appendNestedRule(result[commonParentIndex], { ...rule, selectors: nestedSelectors });
+      if (canNestAll && commonParentIndex !== null && canNestAcrossLaterSiblings(commonParentIndex, rule, emittedRuleIndex)) {
+        nestUnderEmittedRule(commonParentIndex, { ...rule, selectors: nestedSelectors });
         continue;
       }
 

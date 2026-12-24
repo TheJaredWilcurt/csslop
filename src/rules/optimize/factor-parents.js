@@ -9,6 +9,7 @@ import {
   isUniversallyRecognizableSelector
 } from '../selectors.js';
 
+import { createContentIdentifier } from './content-identifiers.js';
 import {
   collectCandidateParentSelectors,
   createNestedSelectorMatcher,
@@ -23,6 +24,7 @@ import { normalizeSelector } from './selector-normalization.js';
 import { createSiblingIndex } from './sibling-index.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
 import { selectorsShareSpecificity } from './specificity.js';
+import { cloneSyntaxTree } from './syntax-tree.js';
 
 /**
  * Lists the top-level combinators of a selector, in source order, each with
@@ -787,7 +789,7 @@ function factorCommonParentsAsWritten (rules, allowTrailingCompound, getWrittenP
     if (rule.type !== 'rule' || !rule.declarations) {
       return rule;
     }
-    const factoredDeclarations = factorCommonParents(rule.declarations, true);
+    const factoredDeclarations = factorRuleBody(rule.declarations);
     // A body left as it was keeps its rule, so everything memoized for the rule stays valid
     if (factoredDeclarations === rule.declarations) {
       return rule;
@@ -851,11 +853,7 @@ function distributeDecomposableIsRules (rules) {
  * @param  {boolean} allowTrailingCompound  Whether nested trailing compounds may also be factored.
  * @return {Array}                          The rules with shared parents factored.
  */
-function factorCommonParents (rules, allowTrailingCompound = false) {
-  // Most rule bodies only hold declarations, which leaves nothing to factor
-  if (!containsStyleRule(rules)) {
-    return rules;
-  }
+function factorCommonParentsUncached (rules, allowTrailingCompound) {
   // Factoring never changes a rule it is handed, only builds new ones, so
   // what each rule writes is collected once for every pass over the list
   const getWrittenProperties = createWrittenPropertiesCache();
@@ -869,6 +867,134 @@ function factorCommonParents (rules, allowTrailingCompound = false) {
     return factoredDistributedRules;
   }
   return factoredRules;
+}
+
+/**
+ * Numbers the rule lists factoring is handed by their content, for the
+ * current stylesheet.
+ *
+ * @type {object}
+ */
+const factoringContentIdentifier = createContentIdentifier();
+
+/**
+ * Discards every content identifier given out while factoring. The minifier
+ * calls this around each stylesheet, so the identifiers do not outlive the
+ * pass that filled them.
+ */
+function clearFactoringContentCache () {
+  factoringContentIdentifier.clear();
+}
+
+/**
+ * The memoized factorings of the top-level factoring call underway, or null
+ * when none is. Every candidate parent of every rule is tried on every pass,
+ * and each try factors the rules nested under it in turn, so the same rules
+ * are otherwise factored many thousands of times over, each time from a fresh
+ * copy. Factoring never changes the rules it is handed, and its result only
+ * depends on their content, so each content is only factored once. The memo
+ * only lives as long as the top-level call, since the passes between calls
+ * may change rules in place.
+ *
+ * Rule bodies are memoized apart, by the identity of their list: the copies
+ * factoring builds of a rule share its body, so a body is mostly handed to
+ * factoring again as the same list, which is found without reading it.
+ *
+ * @type {{factoredBodiesByList: Map<Array, Array>, factoredRulesByContent: Map<string, Array>, reusedFactoring: boolean}|null}
+ */
+let factoringMemo = null;
+
+/**
+ * Factors shared selector parents throughout the body of a rule, reusing the
+ * factoring of the same body list already factored during the current
+ * top-level call. A body holding no style rule is handed back as it is.
+ *
+ * @param  {Array} declarations  The entries of the rule body.
+ * @return {Array}               The entries with shared parents factored.
+ */
+function factorRuleBody (declarations) {
+  if (!containsStyleRule(declarations)) {
+    return declarations;
+  }
+  let factoredDeclarations = factoringMemo.factoredBodiesByList.get(declarations);
+  if (factoredDeclarations) {
+    factoringMemo.reusedFactoring = true;
+    return factoredDeclarations;
+  }
+  factoredDeclarations = factorCommonParentsUncached(declarations, true);
+  factoringMemo.factoredBodiesByList.set(declarations, factoredDeclarations);
+  return factoredDeclarations;
+}
+
+/**
+ * Factors shared selector parents throughout a rule list and its nested
+ * rules, reusing the factoring of any list with the same content already
+ * factored during the current top-level call.
+ *
+ * @param  {Array}   rules                  The AST entries to factor.
+ * @param  {boolean} allowTrailingCompound  Whether nested trailing compounds may also be factored.
+ * @return {Array}                          The rules with shared parents factored.
+ */
+function factorCommonParentsMemoized (rules, allowTrailingCompound) {
+  const contentKey = allowTrailingCompound + ',' + factoringContentIdentifier.identifyContent(rules);
+  const memoizedRules = factoringMemo.factoredRulesByContent.get(contentKey);
+  if (memoizedRules) {
+    factoringMemo.reusedFactoring = true;
+    return memoizedRules;
+  }
+  const factoredRules = factorCommonParentsUncached(rules, allowTrailingCompound);
+  factoringMemo.factoredRulesByContent.set(contentKey, factoredRules);
+  return factoredRules;
+}
+
+/**
+ * Copies every rule that factoring rebuilt, since a memoized factoring may
+ * have been handed to more than one place among them. The rules factoring
+ * left as they were are kept, so everything memoized for them stays valid.
+ *
+ * @param  {Array} rules          The AST entries factoring was handed.
+ * @param  {Array} factoredRules  The rules with shared parents factored.
+ * @return {Array}                The factored rules, sharing nothing with one another.
+ */
+function copyRebuiltRules (rules, factoredRules) {
+  const originalRules = new Set(rules);
+  return factoredRules.map((rule) => {
+    return originalRules.has(rule) ? rule : cloneSyntaxTree(rule);
+  });
+}
+
+/**
+ * Factors shared selector parents throughout a rule list and its nested
+ * rules. The outermost call sets up the memo that every nested call shares.
+ * Its own list is never handed to factoring again, so it is factored without
+ * being looked up. When a memoized factoring was reused, the rules factoring
+ * rebuilt are copied, leaving later passes free to change any rule in place.
+ *
+ * @param  {Array}   rules                    The AST entries to factor.
+ * @param  {boolean} [allowTrailingCompound]  Whether nested trailing compounds may also be factored.
+ * @return {Array}                            The rules with shared parents factored.
+ */
+function factorCommonParents (rules, allowTrailingCompound = false) {
+  // Most rule bodies only hold declarations, which leaves nothing to factor
+  if (!containsStyleRule(rules)) {
+    return rules;
+  }
+  if (factoringMemo) {
+    return factorCommonParentsMemoized(rules, allowTrailingCompound);
+  }
+  factoringMemo = {
+    factoredBodiesByList: new Map(),
+    factoredRulesByContent: new Map(),
+    reusedFactoring: false
+  };
+  try {
+    const factoredRules = factorCommonParentsUncached(rules, allowTrailingCompound);
+    return factoringMemo.reusedFactoring ? copyRebuiltRules(rules, factoredRules) : factoredRules;
+  } finally {
+    factoringMemo = null;
+    // The passes between top-level calls may change any rule in place
+    factoringContentIdentifier.forgetChangeableValues();
+  }
 }
 
 /**
@@ -937,6 +1063,7 @@ function factorSelectorBranches (rule) {
 }
 
 export {
+  clearFactoringContentCache,
   clearViableParentCandidateCache,
   factorCommonParents,
   factorSelectorBranches

@@ -77,6 +77,10 @@ let selectorKeyBySelectors = new WeakMap();
 function clearSelectorKeyCache () {
   selectorKeyBySelectors = new WeakMap();
   signatureByDeclarations = new WeakMap();
+  signaturePartByDeclaration = new WeakMap();
+  signaturePartIdentifiersByPart = new Map();
+  signatureIdentifiersBySignature = new Map();
+  combinableSelectorsBySelectors = new WeakMap();
 }
 
 /**
@@ -102,11 +106,51 @@ function getSelectorKey (rule) {
  * The declaration signatures of every rule body examined during the current
  * stylesheet, by the body's declaration list. Passes replace a rule's
  * declarations list rather than changing it in place, so a signature stays
- * valid for as long as its list lives, across every rescan.
+ * valid for as long as its list lives, across every rescan. Each signature is
+ * held as the number its text was given, so rules are grouped by signature
+ * without hashing or comparing the text again.
  *
- * @type {WeakMap<Array, string|null>}
+ * @type {WeakMap<Array, number|null>}
  */
 let signatureByDeclarations = new WeakMap();
+
+/**
+ * The number given to each declaration signature text seen during the
+ * current stylesheet.
+ *
+ * @type {Map<string, number>}
+ */
+let signatureIdentifiersBySignature = new Map();
+
+/**
+ * Whether each pair of selector lists can be combined, as
+ * `canCombineIdenticalRuleSelectors` decides, by the earlier list and then
+ * the later list. Selector lists are replaced rather than changed in place,
+ * and the answer only depends on the selectors, so the same pair of rules
+ * that could not be merged on one scan is not checked again on the next.
+ *
+ * @type {WeakMap<Array, WeakMap<Array, boolean>>}
+ */
+let combinableSelectorsBySelectors = new WeakMap();
+
+/**
+ * The part each declaration adds to a declaration signature, by declaration,
+ * for the current stylesheet. Declarations are never changed in place, and
+ * the same declaration is handed from list to list as rules merge, so its
+ * value is only minified and encoded once. Each part is held as the number
+ * its text was given, which keeps the signature of a whole list short.
+ *
+ * @type {WeakMap<object, number>}
+ */
+let signaturePartByDeclaration = new WeakMap();
+
+/**
+ * The number given to each signature part text seen during the current
+ * stylesheet.
+ *
+ * @type {Map<string, number>}
+ */
+let signaturePartIdentifiersByPart = new Map();
 
 /**
  * Placement for a merged rule whose combined declarations belong where the
@@ -355,6 +399,30 @@ function combineUniqueSelectors (firstSelectors, secondSelectors) {
 }
 
 /**
+ * Encodes the property, minified value, and importance of one declaration as
+ * the number of the part it adds to a declaration signature, reusing the part
+ * already encoded for the same declaration.
+ *
+ * @param  {object} declaration  The property declaration.
+ * @return {number}              The number of the declaration's signature part.
+ */
+function getDeclarationSignaturePart (declaration) {
+  let signaturePart = signaturePartByDeclaration.get(declaration);
+  if (signaturePart === undefined) {
+    const minifiedValue = minifyValue(declaration);
+    const importance = isImportantDeclaration(declaration) ? '!important' : '';
+    const signaturePartText = JSON.stringify([declaration.property, minifiedValue + importance]);
+    signaturePart = signaturePartIdentifiersByPart.get(signaturePartText);
+    if (signaturePart === undefined) {
+      signaturePart = signaturePartIdentifiersByPart.size;
+      signaturePartIdentifiersByPart.set(signaturePartText, signaturePart);
+    }
+    signaturePartByDeclaration.set(declaration, signaturePart);
+  }
+  return signaturePart;
+}
+
+/**
  * Builds an exact signature for a body containing only property declarations.
  * Minified values make equivalent authored spellings comparable, while
  * declaration order and importance remain part of the signature.
@@ -368,11 +436,9 @@ function computePlainDeclarationSignature (declarations) {
     if (!isPropertyDeclaration(declaration)) {
       return null;
     }
-    const minifiedValue = minifyValue(declaration);
-    const importance = isImportantDeclaration(declaration) ? '!important' : '';
-    signatureParts.push([declaration.property, minifiedValue + importance]);
+    signatureParts.push(getDeclarationSignaturePart(declaration));
   }
-  return JSON.stringify(signatureParts);
+  return signatureParts.join(',');
 }
 
 /**
@@ -382,7 +448,7 @@ function computePlainDeclarationSignature (declarations) {
  * declaration list instead of changing it in place.
  *
  * @param  {object}      rule  The style rule being compared.
- * @return {string|null}       The declaration signature, or null for nested content or an empty body.
+ * @return {number|null}       The number of the declaration signature, or null for nested content or an empty body.
  */
 function getPlainDeclarationSignature (rule) {
   if (rule.type !== 'rule' || !rule.selectors?.length || !rule.declarations?.length) {
@@ -390,8 +456,27 @@ function getPlainDeclarationSignature (rule) {
   }
   let signature = signatureByDeclarations.get(rule.declarations);
   if (signature === undefined) {
-    signature = computePlainDeclarationSignature(rule.declarations);
+    signature = identifySignature(computePlainDeclarationSignature(rule.declarations));
     signatureByDeclarations.set(rule.declarations, signature);
+  }
+  return signature;
+}
+
+/**
+ * Returns the number a declaration signature text is given, giving it the
+ * next number the first time it is seen.
+ *
+ * @param  {string|null} signatureText  The declaration signature, or null for nested content.
+ * @return {number|null}                The signature's number, or null for nested content.
+ */
+function identifySignature (signatureText) {
+  if (signatureText === null) {
+    return null;
+  }
+  let signature = signatureIdentifiersBySignature.get(signatureText);
+  if (signature === undefined) {
+    signature = signatureIdentifiersBySignature.size;
+    signatureIdentifiersBySignature.set(signatureText, signature);
   }
   return signature;
 }
@@ -435,13 +520,35 @@ function indexSlotsBySignature (slots) {
  * @return {boolean}              True when the selectors can be combined.
  */
 function canCombineIdenticalRuleSelectors (earlierRule, laterRule) {
-  if (!canShareSelectorList(earlierRule.selectors, laterRule.selectors)) {
+  let combinableByLaterSelectors = combinableSelectorsBySelectors.get(earlierRule.selectors);
+  if (!combinableByLaterSelectors) {
+    combinableByLaterSelectors = new WeakMap();
+    combinableSelectorsBySelectors.set(earlierRule.selectors, combinableByLaterSelectors);
+  }
+  let combinable = combinableByLaterSelectors.get(laterRule.selectors);
+  if (combinable === undefined) {
+    combinable = canCombineSelectorLists(earlierRule.selectors, laterRule.selectors);
+    combinableByLaterSelectors.set(laterRule.selectors, combinable);
+  }
+  return combinable;
+}
+
+/**
+ * Reports whether an earlier and a later selector list can be combined into a
+ * single list, with every selector of the combined list weighing the same.
+ *
+ * @param  {Array}   earlierSelectors  The selectors of the earlier rule.
+ * @param  {Array}   laterSelectors    The selectors of the later rule.
+ * @return {boolean}                   True when the selectors can be combined.
+ */
+function canCombineSelectorLists (earlierSelectors, laterSelectors) {
+  if (!canShareSelectorList(earlierSelectors, laterSelectors)) {
     return false;
   }
   // Two lists weighing the same throughout settle it without combining them
   return (
-    selectorListsShareSpecificity(earlierRule.selectors, laterRule.selectors) ||
-    selectorsShareSpecificity(combineUniqueSelectors(earlierRule.selectors, laterRule.selectors))
+    selectorListsShareSpecificity(earlierSelectors, laterSelectors) ||
+    selectorsShareSpecificity(combineUniqueSelectors(earlierSelectors, laterSelectors))
   );
 }
 

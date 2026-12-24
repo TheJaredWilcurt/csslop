@@ -60,8 +60,25 @@ function removeSortedIndex (sortedIndexes, index) {
   }
 }
 
+/**
+ * Adds an index to an ascending list of indexes in place, keeping the list
+ * ascending. An index past every other one, the usual case, is appended
+ * without a search.
+ *
+ * @param {Array<number>} sortedIndexes  The ascending indexes to add to.
+ * @param {number}        index          The index to add, which the list must not already hold.
+ */
+function insertSortedIndex (sortedIndexes, index) {
+  if (!sortedIndexes.length || sortedIndexes[sortedIndexes.length - 1] < index) {
+    sortedIndexes.push(index);
+    return;
+  }
+  sortedIndexes.splice(findFirstPositionAtLeast(sortedIndexes, index), 0, index);
+}
+
 export {
   findFirstPositionAtLeast,
   findLastIndexBefore,
+  insertSortedIndex,
   removeSortedIndex
 };
