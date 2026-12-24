@@ -30,7 +30,11 @@ const ZERO_INITIAL_PROPERTIES = new Set(['margin', 'padding']);
  *
  * @type {Set<string>}
  */
-const NONE_INITIAL_PROPERTIES = new Set(['margin-trim']);
+const NONE_INITIAL_PROPERTIES = new Set([
+  'animation-trigger',
+  'margin-trim',
+  'timeline-trigger-name'
+]);
 
 /**
  * Properties whose `initial` value is `auto`.
@@ -38,9 +42,26 @@ const NONE_INITIAL_PROPERTIES = new Set(['margin-trim']);
  * @type {Set<string>}
  */
 const AUTO_INITIAL_PROPERTIES = new Set([
-  'min-width',
+  'forced-color-adjust',
+  'hyphenate-limit-chars',
   'min-height',
-  'hyphenate-limit-chars'
+  'min-width',
+  'timeline-trigger-active-range-end',
+  'timeline-trigger-active-range-start',
+  'timeline-trigger-source'
+]);
+
+/**
+ * Properties whose `initial` value is `normal`. On `::before` and `::after`
+ * the `normal` of `content` computes to `none`, which is shorter, but that
+ * depends on the rule's selectors and is resolved where they are known.
+ *
+ * @type {Set<string>}
+ */
+const NORMAL_INITIAL_PROPERTIES = new Set([
+  'content',
+  'timeline-trigger-activation-range-end',
+  'timeline-trigger-activation-range-start'
 ]);
 
 /**
@@ -101,6 +122,9 @@ function resolveInitialKeyword (value, property) {
   }
   if (AUTO_INITIAL_PROPERTIES.has(property)) {
     return 'auto';
+  }
+  if (NORMAL_INITIAL_PROPERTIES.has(property)) {
+    return 'normal';
   }
   // background-color: initial should become #0000 (transparent)
   if (property === 'background-color') {

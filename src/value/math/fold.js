@@ -20,6 +20,16 @@ import { formatUnitTotals } from './format.js';
 const PERCENTAGE_DIVISION = /^([+-]?(?:\d+|\d*\.\d+))%\s*\/\s*([+-]?(?:\d+|\d*\.\d+))$/;
 
 /**
+ * Matches a whole expression that scales a percentage by a plain number,
+ * written either way around. The first alternative captures the percentage
+ * and then the multiplier (`50%*2`), the second captures the multiplier
+ * and then the percentage (`2*50%`).
+ *
+ * @type {RegExp}
+ */
+const PERCENTAGE_MULTIPLICATION = /^(?:([+-]?(?:\d*\.\d+|\d+))%\s*\*\s*([+-]?(?:\d*\.\d+|\d+))|([+-]?(?:\d*\.\d+|\d+))\s*\*\s*([+-]?(?:\d*\.\d+|\d+))%)$/;
+
+/**
  * Picks between what a calculation resolved to and the calculation itself,
  * keeping whichever takes fewer characters to write. A tie goes to the
  * resolved value, which states the same thing without the arithmetic.
@@ -88,6 +98,27 @@ function resolvePercentageDivision (expression) {
   }
   const resolved = formatResolvedNumber(Number(percentage) / Number(divisor)) + '%';
   return shorterOfResolutionAndCalculation(resolved, calculation);
+}
+
+/**
+ * Resolves a percentage scaled by a number into the single percentage it
+ * equals, which is how `calc(50% * 1)` comes to be written as `50%`. The
+ * multiplication stays, squeezed of its whitespace, when the result is no
+ * shorter.
+ *
+ * @param  {string}      expression  The contents of a `calc()`, with its whitespace collapsed.
+ * @return {string|null}             The shorter of the resolved percentage and the multiplication, or null when the expression is not one.
+ */
+function resolvePercentageMultiplication (expression) {
+  const multiplication = expression.match(PERCENTAGE_MULTIPLICATION);
+  if (!multiplication) {
+    return null;
+  }
+  const [, leadingPercentage, trailingMultiplier, leadingMultiplier, trailingPercentage] = multiplication;
+  const percentage = leadingPercentage ?? trailingPercentage;
+  const multiplier = trailingMultiplier ?? leadingMultiplier;
+  const resolved = formatResolvedNumber(Number(percentage) * Number(multiplier)) + '%';
+  return shorterOfResolutionAndCalculation(resolved, compactCalculation(expression));
 }
 
 /**
@@ -173,15 +204,6 @@ function tryFoldCalcExpression (expression) {
 }
 
 /**
- * Matches a whole expression that scales a percentage by a plain number,
- * written either way around. Both operands are already as short as they can
- * be, so the expression is only ever squeezed, never resolved.
- *
- * @type {RegExp}
- */
-const PERCENTAGE_MULTIPLICATION = /^(?:-?(?:\d*\.\d+|\d+)%\s*\*\s*-?(?:\d*\.\d+|\d+)|-?(?:\d*\.\d+|\d+)\s*\*\s*-?(?:\d*\.\d+|\d+)%)$/;
-
-/**
  * Matches a value that is a single percentage, which is all a calculation
  * leaves behind once every term of it has resolved into one.
  *
@@ -223,8 +245,9 @@ function chooseResolvedPercentage (simplified, compactInner, match) {
  * @return {string}               The shortest way of writing what the calculation states.
  */
 function resolveCalcExpression (match, compactInner) {
-  if (PERCENTAGE_MULTIPLICATION.test(compactInner)) {
-    return compactCalculation(compactInner);
+  const multipliedPercentage = resolvePercentageMultiplication(compactInner);
+  if (multipliedPercentage) {
+    return multipliedPercentage;
   }
 
   const dividedPercentage = resolvePercentageDivision(compactInner);
@@ -254,9 +277,10 @@ function resolveCalcExpression (match, compactInner) {
 function foldStandaloneCalc (value) {
   let inner = value.slice(5, -1).trim();
 
-  // Preserve percent-times-number expressions, only stripping whitespace around operators
-  if (PERCENTAGE_MULTIPLICATION.test(inner.replace(/\s+/g, ' ').trim())) {
-    return compactCalculation(inner);
+  // Collapse whitespace and check for percent-times-number expressions
+  const multipliedPercentage = resolvePercentageMultiplication(inner.replace(/\s+/g, ' ').trim());
+  if (multipliedPercentage) {
+    return multipliedPercentage;
   }
 
   // Resolve the calculation as it was written, which is the only reading of it

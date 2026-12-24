@@ -2,13 +2,17 @@
  * @file Nests flat rules under a preceding rule whose selector their own selector starts with, so CSS nesting writes the shared part once.
  */
 
-import { findTopLevelDelimiter } from '../../parser/source-search.js';
+import {
+  findTopLevelDelimiter,
+  skipBracketedGroup,
+  skipParenthesizedGroup,
+  skipQuotedString
+} from '../../parser/source-search.js';
 import { isWhitespaceCharacter } from '../../utilities.js';
 
-import {
-  getEntryWrittenLeafProperties,
-  propertySetsOverlap
-} from './declaration-writes.js';
+import { FOLDABLE_GROUPING_BLOCK_TYPES } from './at-rules.js';
+import { getEntryWrittenLeafProperties } from './declaration-writes.js';
+import { createEmittedRuleIndex } from './emitted-rule-index.js';
 import {
   boundPlainRuleSpecificity,
   boundsAlwaysOutrank,
@@ -165,12 +169,52 @@ function addCandidateParentSelector (childSelector, boundaryIndex, candidates) {
 }
 
 /**
+ * The characters that start a simple selector continuing the compound selector
+ * in front of it: the `.` of a class, the `#` of an id, and the `[` of an
+ * attribute selector.
+ *
+ * @type {string}
+ */
+const COMPOUND_CONTINUATION_CHARACTERS = '.#[';
+
+/**
+ * Finds every top-level character of a selector that starts a class, id, or
+ * attribute selector. Strings, the arguments of functional pseudo-classes, the
+ * insides of attribute selectors, and escaped characters are passed over.
+ *
+ * @param  {string}        childSelector  The trimmed child selector.
+ * @return {Array<number>}                The ascending indexes of the characters.
+ */
+function findCompoundContinuationIndexes (childSelector) {
+  const continuationIndexes = [];
+  let index = 0;
+  while (index < childSelector.length) {
+    const character = childSelector[index];
+    if (character === '\\') {
+      index += 2;
+    } else if (character === '"' || character === '\'') {
+      index = skipQuotedString(childSelector, index);
+    } else if (character === '(') {
+      index = skipParenthesizedGroup(childSelector, index);
+    } else {
+      if (COMPOUND_CONTINUATION_CHARACTERS.includes(character)) {
+        continuationIndexes.push(index);
+      }
+      index = character === '[' ? skipBracketedGroup(childSelector, index) : index + 1;
+    }
+  }
+  return continuationIndexes;
+}
+
+/**
  * Collects every prefix of a child selector that could act as its nesting
  * parent. A parent always ends immediately before a pseudo-class colon, a
- * descendant whitespace run, or the whitespace run leading into a combinator,
- * so only those few positions can start a nestable remainder. Enumerating them
- * turns "which earlier rule can host this one" into a set of key lookups
- * instead of a comparison against every preceding rule.
+ * descendant whitespace run, the whitespace run leading into a combinator, or
+ * a class, id, or attribute selector continuing its last compound (which nests
+ * as `&.x`, `&#x`, or `&[x]`), so only those few positions can start a nestable
+ * remainder. Enumerating them turns "which earlier rule can host this one"
+ * into a set of key lookups instead of a comparison against every preceding
+ * rule.
  *
  * @param  {string} childSelector  The trimmed child selector.
  * @return {Set}                   The candidate parent selector strings.
@@ -183,6 +227,12 @@ function computeCandidateParentSelectors (childSelector) {
       addCandidateParentSelector(childSelector, boundaryIndex, candidates);
     }
     boundaryIndex = findTopLevelDelimiter(childSelector, PARENT_BOUNDARY_CHARACTERS, boundaryIndex + 1);
+  }
+  for (const continuationIndex of findCompoundContinuationIndexes(childSelector)) {
+    // A simple selector after a combinator starts a new compound rather than continuing one
+    if (continuationIndex > 0 && !PARENT_BOUNDARY_CHARACTERS.includes(childSelector[continuationIndex - 1])) {
+      candidates.add(childSelector.slice(0, continuationIndex));
+    }
   }
   return candidates;
 }
@@ -266,27 +316,21 @@ function findNestingParent (emittedRules, indexBySelector, childSelector) {
  * in `.a{color:tan}.x .b{color:red}.a .c{color:gold}`, nesting `.a .c` under
  * `.a` would let `.x .b` win for an element matching both. The rules emitted
  * so far gain nested rules as nesting goes on, so what each sibling writes is
- * read from it as it is now.
+ * read from an index kept up to date as rules nest, which also finds the
+ * siblings writing a property the rule writes without visiting the rest.
  *
- * @param  {Array}   emittedRules  The rules emitted so far.
- * @param  {number}  parentIndex   The index of the parent rule within the emitted rules.
- * @param  {object}  rule          The rule that would nest under the parent.
- * @return {boolean}               True when no crossed sibling contests a property the rule writes.
+ * @param  {number}  parentIndex       The index of the parent rule within the emitted rules.
+ * @param  {object}  rule              The rule that would nest under the parent.
+ * @param  {object}  emittedRuleIndex  The index built by `createEmittedRuleIndex` for the emitted rules.
+ * @return {boolean}                   True when no crossed sibling contests a property the rule writes.
  */
-function canNestAcrossLaterSiblings (emittedRules, parentIndex, rule) {
+function canNestAcrossLaterSiblings (parentIndex, rule, emittedRuleIndex) {
   const movingProperties = getEntryWrittenLeafProperties(rule);
-  // The moving rule's bounds do not change while the siblings are scanned
+  // The moving rule's bounds do not change while the siblings are checked
   let movingBounds;
-  for (let index = parentIndex + 1; index < emittedRules.length; index++) {
-    const sibling = emittedRules[index];
-    if (sibling.type === 'comment') {
-      continue;
-    }
-    if (!propertySetsOverlap(movingProperties, getEntryWrittenLeafProperties(sibling))) {
-      continue;
-    }
+  for (const index of emittedRuleIndex.findOverlappingIndexesAfter(movingProperties, parentIndex)) {
     movingBounds = movingBounds === undefined ? boundPlainRuleSpecificity(rule) : movingBounds;
-    const siblingBounds = boundPlainRuleSpecificity(sibling);
+    const siblingBounds = emittedRuleIndex.getBounds(index);
     const cascadeOrderSettled = (
       boundsAlwaysOutrank(siblingBounds, movingBounds) ||
       boundsAlwaysOutrank(movingBounds, siblingBounds)
@@ -515,15 +559,149 @@ function placeNestedRulesInList (rules) {
 }
 
 /**
+ * Finds the style rule a grouping block such as `@media` holds when it is all
+ * the block holds and has a single selector, which is the parent the block
+ * could be nested inside of.
+ *
+ * @param  {object}      entry  The AST entry.
+ * @return {object|null}        The block's only style rule, or null when the entry is not such a block.
+ */
+function findSoleStyleRuleOfGroupingBlock (entry) {
+  if (!FOLDABLE_GROUPING_BLOCK_TYPES.has(entry.type) || entry.rules?.length !== 1) {
+    return null;
+  }
+  const [rule] = entry.rules;
+  if (rule.type !== 'rule' || rule.selectors?.length !== 1 || !rule.declarations?.length) {
+    return null;
+  }
+  return rule;
+}
+
+/**
+ * Reports whether an entry is a style rule whose every selector nests under a
+ * parent as a distinct child.
+ *
+ * @param  {object|undefined} entry           The AST entry, or undefined past either end of the list.
+ * @param  {string}           parentSelector  The parent selector.
+ * @return {boolean}                          True when the entry could nest under the parent.
+ */
+function isNestableSibling (entry, parentSelector) {
+  return entry?.type === 'rule' && isStrictlyNestableUnderParent(entry, createNestedSelectorMatcher(parentSelector));
+}
+
+/**
+ * Reports whether a grouping block repeats the selector of a rule written
+ * before it with only rules that nest under that selector in between, which
+ * the passes folding a repeated block into its rule already bring together.
+ *
+ * @param  {Array}   rules           The sibling AST entries.
+ * @param  {number}  blockIndex      The index of the grouping block.
+ * @param  {string}  parentSelector  The selector of the block's only style rule.
+ * @return {boolean}                 True when a rule before the block has the same selector.
+ */
+function repeatsEarlierParentRule (rules, blockIndex, parentSelector) {
+  for (let index = blockIndex - 1; index >= 0; index--) {
+    const sibling = rules[index];
+    if (sibling.type === 'rule' && sibling.selectors?.length === 1 && sibling.selectors[0].trim() === parentSelector) {
+      return true;
+    }
+    if (!isNestableSibling(sibling, parentSelector)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Rewrites each grouping block that holds a single style rule as that rule
+ * holding the block, `@media print{.a{color:red}}` as
+ * `.a{@media print{color:red}}`, when a rule right beside the block could nest
+ * under the same selector. Both forms apply the same declarations under the
+ * same condition and take the same number of characters, but only the nested
+ * form gives the rule beside it a parent to nest under. A block repeating an
+ * earlier rule is left to be folded into that rule instead.
+ *
+ * @param  {Array}       rules  The sibling AST entries.
+ * @return {Set<object>}        The rules created in place of a block, rewritten into `rules` in place.
+ */
+function wrapGroupingBlocksBesideNestableRules (rules) {
+  const wrappingRules = new Set();
+  rules.forEach((entry, index) => {
+    const soleRule = findSoleStyleRuleOfGroupingBlock(entry);
+    if (!soleRule) {
+      return;
+    }
+    const parentSelector = soleRule.selectors[0].trim();
+    const besideNestableRule = isNestableSibling(rules[index - 1], parentSelector) || isNestableSibling(rules[index + 1], parentSelector);
+    if (!besideNestableRule || repeatsEarlierParentRule(rules, index, parentSelector)) {
+      return;
+    }
+    const wrappingRule = {
+      ...soleRule,
+      declarations: [{ ...entry, rules: soleRule.declarations }]
+    };
+    wrappingRules.add(wrappingRule);
+    rules[index] = wrappingRule;
+  });
+  return wrappingRules;
+}
+
+/**
+ * Writes each rule created by `wrapGroupingBlocksBesideNestableRules` that no
+ * rule went on to nest under back as the grouping block it was, so a rewrite
+ * that gained nothing leaves the output as it would otherwise be.
+ *
+ * @param  {Array}       rules          The sibling AST entries after nesting.
+ * @param  {Set<object>} wrappingRules  The rules created in place of a block.
+ * @return {Array}                      The entries, with every unused wrapping rule unwrapped.
+ */
+function unwrapUnusedGroupingBlocks (rules, wrappingRules) {
+  if (!wrappingRules.size) {
+    return rules;
+  }
+  return rules.map((rule) => {
+    if (!wrappingRules.has(rule) || rule.declarations.length !== 1) {
+      return rule;
+    }
+    const [groupingBlock] = rule.declarations;
+    return {
+      ...groupingBlock,
+      rules: [{ ...rule, declarations: groupingBlock.rules }]
+    };
+  });
+}
+
+/**
  * Groups flat CSS rules into nested structures where a child selector can be expressed relative to a preceding parent, reducing output size through CSS nesting.
  *
  * @param  {Array} rules  The flat AST rule nodes to nest.
  * @return {Array}        A new array of rules with applicable children nested under their parents.
  */
 function nestFlatRules (rules) {
+  const flatRules = [...rules];
+  const wrappingRules = wrapGroupingBlocksBesideNestableRules(flatRules);
+  return unwrapUnusedGroupingBlocks(nestFlatRuleList(flatRules), wrappingRules);
+}
+
+/**
+ * Nests each rule of a list under the preceding rule whose selector its own
+ * selector starts with, hoisting a parent above the rules that can nest under
+ * it first.
+ *
+ * @param  {Array} rules  The flat AST rule nodes to nest.
+ * @return {Array}        A new array of rules with applicable children nested under their parents.
+ */
+function nestFlatRuleList (rules) {
   rules = hoistNestingParents(rules);
   const result = [];
   const indexBySelector = new Map();
+  const emittedRuleIndex = createEmittedRuleIndex(result);
+
+  function nestUnderEmittedRule (parentIndex, nestedRule) {
+    appendNestedRule(result[parentIndex], nestedRule);
+    emittedRuleIndex.addNestedRuleWrites(parentIndex, nestedRule);
+  }
+
   for (const rule of rules) {
     if (rule.type !== 'rule') {
       result.push(rule);
@@ -532,11 +710,11 @@ function nestFlatRules (rules) {
     if (rule.selectors?.length === 1) {
       const childSelector = rule.selectors[0].trim();
       const nesting = findNestingParent(result, indexBySelector, childSelector);
-      if (nesting && canNestAcrossLaterSiblings(result, nesting.parentIndex, rule)) {
+      if (nesting && canNestAcrossLaterSiblings(nesting.parentIndex, rule, emittedRuleIndex)) {
         // The declaration lists are only ever replaced, never changed in
         // place, so the memoized facts about a list stay valid as it passes
         // from one pass to the next
-        appendNestedRule(result[nesting.parentIndex], { ...rule, selectors: [nesting.nestedSelector] });
+        nestUnderEmittedRule(nesting.parentIndex, { ...rule, selectors: [nesting.nestedSelector] });
         continue;
       }
       indexBySelector.set(childSelector, result.length);
@@ -563,8 +741,8 @@ function nestFlatRules (rules) {
         nestedSelectors.push(nesting.nestedSelector);
       }
 
-      if (canNestAll && commonParentIndex !== null && canNestAcrossLaterSiblings(result, commonParentIndex, rule)) {
-        appendNestedRule(result[commonParentIndex], { ...rule, selectors: nestedSelectors });
+      if (canNestAll && commonParentIndex !== null && canNestAcrossLaterSiblings(commonParentIndex, rule, emittedRuleIndex)) {
+        nestUnderEmittedRule(commonParentIndex, { ...rule, selectors: nestedSelectors });
         continue;
       }
 

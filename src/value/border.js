@@ -1,6 +1,11 @@
 /**
- * @file Rewrites `border` and `outline` values into their shortest canonical form, stating the width before the style and dropping the default width.
+ * @file Rewrites `border` and `outline` values into their shortest canonical form, stating the width before the style and dropping the components that restate their initial value.
  */
+
+import { splitTopLevelComponents } from '../parser/source-search.js';
+import { splitImportantFlag } from '../utilities.js';
+
+import { hasSubstitutedParts } from './shared.js';
 
 /**
  * Matches the keywords that state a border line style.
@@ -43,15 +48,100 @@ function reorderBorderWidthBeforeStyle (value) {
 }
 
 /**
- * Removes the default `medium` line width from a `border` value, since the
- * shorthand resets an unstated width to it anyway.
+ * The shorthands that state a line as a width, a style, and a color in any
+ * order, each of which resets an unstated component to its initial value.
  *
- * @param  {string} value  The `border` value.
- * @return {string}        The value without its default line width.
+ * @type {Set<string>}
  */
-function removeDefaultBorderWidth (value) {
-  // Match the medium keyword and the whitespace that separates it from the next component
-  return value.replace(/\bmedium\s+/g, '');
+const LINE_SHORTHAND_PROPERTIES = new Set([
+  'border',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'border-block',
+  'border-block-start',
+  'border-block-end',
+  'border-inline',
+  'border-inline-start',
+  'border-inline-end',
+  'column-rule'
+]);
+
+/**
+ * The initial value of each component of a line shorthand, keyed by the kind
+ * of component.
+ *
+ * @type {{width: string, style: string, color: string}}
+ */
+const LINE_COMPONENT_DEFAULTS = {
+  width: 'medium',
+  style: 'none',
+  color: 'currentcolor'
+};
+
+/**
+ * Matches a whole component that states a line style.
+ *
+ * @type {RegExp}
+ */
+const BORDER_STYLE_PATTERN = new RegExp('^(?:' + BORDER_STYLE_KEYWORD_SOURCE + ')$', 'i');
+
+/**
+ * Matches a whole component that states a line width.
+ *
+ * @type {RegExp}
+ */
+const BORDER_WIDTH_PATTERN = new RegExp('^(?:' + BORDER_WIDTH_SOURCE + ')$', 'i');
+
+/**
+ * Tells which component of a line shorthand a value component states. Any
+ * component that is neither a style nor a width is the color.
+ *
+ * @param  {string} component  One component of the shorthand.
+ * @return {string}            The kind of component: `width`, `style`, or `color`.
+ */
+function classifyLineComponent (component) {
+  if (BORDER_STYLE_PATTERN.test(component)) {
+    return 'style';
+  }
+  if (BORDER_WIDTH_PATTERN.test(component)) {
+    return 'width';
+  }
+  return 'color';
+}
+
+/**
+ * Removes the components of a line shorthand that only restate their initial
+ * value (`medium`, `none`, and `currentcolor`), since the shorthand resets an
+ * unstated component to it anyway. A shorthand left with nothing to state is
+ * written as `none`. A value holding a substitution, a CSS-wide keyword, or
+ * the same kind of component twice is left as written.
+ *
+ * @param  {string} value     The shorthand value.
+ * @param  {string} property  The CSS property name.
+ * @return {string}           The value without its default components.
+ */
+function removeDefaultLineComponents (value, property) {
+  if (!LINE_SHORTHAND_PROPERTIES.has(property)) {
+    return value;
+  }
+  const { statedValue, importantFlag } = splitImportantFlag(value);
+  const components = splitTopLevelComponents(statedValue);
+  if (components.length > 3 || hasSubstitutedParts(components)) {
+    return value;
+  }
+  const kinds = components.map(classifyLineComponent);
+  if (new Set(kinds).size !== kinds.length) {
+    return value;
+  }
+  const statedComponents = components.filter((component, index) => {
+    return component.toLowerCase() !== LINE_COMPONENT_DEFAULTS[kinds[index]];
+  });
+  if (statedComponents.length === components.length) {
+    return value;
+  }
+  return (statedComponents.join(' ') || LINE_COMPONENT_DEFAULTS.style) + importantFlag;
 }
 
 /**
@@ -79,7 +169,7 @@ function separateOutlineStyleFromColor (value) {
 }
 
 export {
-  removeDefaultBorderWidth,
+  removeDefaultLineComponents,
   reorderBorderWidthBeforeStyle,
   separateOutlineStyleFromColor
 };

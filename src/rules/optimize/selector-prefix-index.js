@@ -12,14 +12,15 @@ import {
 /**
  * Matches a character that can follow a parent selector within a selector
  * nested under it: whitespace before a descendant or explicit combinator, the
- * colon of a pseudo-class, or an explicit combinator itself. A selector can
- * only nest under the parts in front of these characters, or under the whole
- * of itself.
+ * colon of a pseudo-class, an explicit combinator itself, or the `.`, `#`, or
+ * `[` of a class, id, or attribute selector continuing the parent's last
+ * compound. A selector can only nest under the parts in front of these
+ * characters, or under the whole of itself.
  *
  * @type {RegExp}
  */
-// Any whitespace character, a colon, or one of the explicit combinators
-const NESTING_BOUNDARY_PATTERN = /[\s:>+~]/g;
+// Any whitespace character, a colon, one of the explicit combinators, or the start of a class, id, or attribute selector
+const NESTING_BOUNDARY_PATTERN = /[\s:>+~.#[]/g;
 
 /**
  * The result of looking up a parent no rule could nest under. Lookups only
