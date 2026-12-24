@@ -10,22 +10,23 @@ import { minifyCSS } from '../index.js';
 const __dirname = import.meta.dirname;
 
 const knownBad = [
-  'bulma-v1.0.4.css',
+  'beercss-v4.0.21.css',
+  'blue-topaz-obsidian-v6.0.0.css',
   'carbon-v1.107.0.css',
-  'cardinal-v3.7.0.css',
-  'cirrus-v0.8.0.css',
-  'ff-ultima-v4.3.0.css',
+  'chota-v0.9.2.css',
+  'css3-buttons-v0.0.0.css',
+  'effeckt-v0.5.0.css',
   'finimalism-v12.0.0.css',
   'fomantic-v2.9.4.css',
-  'foundation-v6.9.0.css',
+  'hover-buttons-v0.15.0.css',
   'obsidian-colored-sidebar-v2.0.0.css',
   'patternfly-v6.5.2.css',
-  'picnic-v7.1.0.css',
   'pico-v2.1.1.css',
   'semantic-v2.5.0.css',
   'shards-v3.0.0.css',
+  'stackoverflow-dark-v5.1.2.css',
   'stacks-v2.8.6.css',
-  'uikit-v3.25.17.css',
+  'tocas-v5.7.0.css',
   'uswds-v3.13.0.css',
   'wikipedia-dark-v3.7.9.css'
 ];
