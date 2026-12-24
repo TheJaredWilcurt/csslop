@@ -6,7 +6,6 @@ import { resolveCustomPropertyValues } from '../rules/custom-properties.js';
 import { resolveGeneratedContentInitialKeywords } from '../rules/generated-content.js';
 import { normalizeRuleSelectors } from '../rules/normalize.js';
 import { resolvePositionTryReferences } from '../rules/position-try.js';
-import { unnestStyleRules } from '../rules/unnest.js';
 import { rewriteStyleDeclarationLists } from '../rules/walk.js';
 
 /**
@@ -22,7 +21,7 @@ import { rewriteStyleDeclarationLists } from '../rules/walk.js';
  * @return {Array}           The normalized top-level entries.
  */
 function normalizeStylesheet (rules, context) {
-  const flatRules = unnestStyleRules(rules);
+  let flatRules = rules;
   normalizeRuleSelectors(flatRules);
   resolveGeneratedContentInitialKeywords(flatRules);
   const resolvedRules = resolvePositionTryReferences(flatRules);
