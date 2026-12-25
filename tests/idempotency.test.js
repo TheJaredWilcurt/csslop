@@ -9,6 +9,12 @@ import { minifyCSS } from '../index.js';
 
 const __dirname = import.meta.dirname;
 
+/*
+
+Run `npm run idem` to test CSS files that fail at idempotency. Isolate the output that changes from the first run to the rerun. Identify any patterns that could be turned into a generic test similar to those in the /copiedTests folder. Do not make any changes to any files in the repo. Run `beep` when done to alert me you finished.
+
+ */
+
 const knownBad = [
   'beercss-v4.0.21.css',
   'blue-topaz-obsidian-v6.0.0.css',
@@ -96,9 +102,3 @@ function run () {
 }
 
 run();
-
-/*
-
-Run `npm run idem` to test CSS files that fail at idempotency. Isolate the output that changes from the first run to the rerun. Identify any patterns that could be turned into a generic test similar to those in the /copiedTests folder. Do not make any changes to any files in the repo. Run `beep` when done to alert me you finished.
-
- */
