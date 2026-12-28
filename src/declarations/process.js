@@ -73,6 +73,17 @@ function indexShorthandsByLonghand () {
  */
 const SHORTHANDS_BY_LONGHAND = indexShorthandsByLonghand();
 
+// A lone longhand can sometimes become a shorter partial shorthand, e.g.
+// column-count -> columns. Derive the exceptions from the merge rules.
+const SINGLE_LONGHAND_CANDIDATES = new Set();
+for (const [shorthand, longhands] of SHORTHAND_ENTRIES) {
+  for (const property of longhands) {
+    if (getMergeProps(shorthand, longhands, new Set([property]))) {
+      SINGLE_LONGHAND_CANDIDATES.add(property);
+    }
+  }
+}
+
 /**
  * Collects the shorthands a rule declares at least one longhand of, which are
  * the only shorthands that could be assembled from its declarations.
@@ -415,6 +426,9 @@ function hasNothingToDeduplicate (declarations) {
  * @return {Array}               The surviving declarations, in source order.
  */
 function deduplicateDeclarations (declarations) {
+  if (declarations.length === 1 && declarations[0].property && !declarations[0].property.startsWith('-')) {
+    return declarations;
+  }
   // An unchanged list is kept, so everything memoized for it stays valid
   if (hasNothingToDeduplicate(declarations)) {
     return declarations;
@@ -793,6 +807,12 @@ function mergeLonghandsIntoShorthands (declarations, context) {
  * @return {Array}                A new array of optimized and reordered declaration objects.
  */
 function processDeclarations (declarations, context) {
+  if (declarations.length === 1) {
+    const entry = declarations[0];
+    if (isNestedRule(entry) || (entry.property && !entry.property.startsWith('-') && !SINGLE_LONGHAND_CANDIDATES.has(entry.property))) {
+      return declarations;
+    }
+  }
   let result = deduplicateDeclarations(declarations);
   result = removeLonghandsOverriddenByShorthands(result);
   result = absorbBackgroundLonghandsIntoShorthand(result);

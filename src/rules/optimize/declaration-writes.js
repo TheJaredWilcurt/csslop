@@ -17,6 +17,11 @@ import { isWhitespaceCharacterCode } from '../../utilities.js';
  */
 const overridablePropertiesByProperty = new Map();
 
+/** Release the per-stylesheet mapping of input property names to leaf sets. */
+function clearOverridablePropertyCache () {
+  overridablePropertiesByProperty.clear();
+}
+
 /**
  * Expands a declared property into every leaf longhand it can write to,
  * including the extras a shorthand resets beyond its own longhands. Two
@@ -31,8 +36,10 @@ function expandToOverridableProperties (property) {
   if (cachedProperties) {
     return cachedProperties;
   }
-  const overridableProperties = new Set(expandToLeafProperties(property));
-  for (const resetProperty of getOverridesOf(property)) {
+  const leaves = expandToLeafProperties(property);
+  const resets = getOverridesOf(property);
+  const overridableProperties = resets.size ? new Set(leaves) : leaves;
+  for (const resetProperty of resets) {
     for (const leafProperty of expandToLeafProperties(resetProperty)) {
       overridableProperties.add(leafProperty);
     }
@@ -203,6 +210,9 @@ function holdsOnlyDeclarations (entries) {
  * @return {Set}            The leaf property names written anywhere within the entries.
  */
 function getBodyWrittenLeafProperties (entries) {
+  if (entries.length === 1 && isPropertyDeclaration(entries[0])) {
+    return expandToOverridableProperties(entries[0].property);
+  }
   let writtenProperties = writtenLeafPropertiesByPlainBody.get(entries);
   if (!writtenProperties) {
     writtenProperties = collectWrittenLeafProperties(entries);
@@ -233,6 +243,7 @@ function getEntryWrittenLeafProperties (entry) {
 }
 
 export {
+  clearOverridablePropertyCache,
   collectWrittenLeafProperties,
   expandToOverridableProperties,
   getBodyWrittenLeafProperties,

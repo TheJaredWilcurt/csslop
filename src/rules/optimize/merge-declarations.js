@@ -33,6 +33,7 @@ import { selectorsShareNestingParent } from './nest-rules.js';
 import { normalizeSelector } from './selector-normalization.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
 import { selectorsShareSpecificity } from './specificity.js';
+import { failedRunEnd, packRun } from './wasm-runs.js';
 
 /**
  * Returns a declaration's value in its minified spelling, so values that differ
@@ -100,6 +101,7 @@ function deduplicateSelectors (selectors) {
  * @type {WeakMap<Array, object>}
  */
 const partitionByDeclarations = new WeakMap();
+const NO_NESTED_BLOCKS = [];
 
 /**
  * Splits a rule body into the declarations it sets directly and the blocks
@@ -112,13 +114,17 @@ const partitionByDeclarations = new WeakMap();
 function partitionRuleBody (declarations) {
   let partition = partitionByDeclarations.get(declarations);
   if (!partition) {
-    const plainDeclarations = [];
-    const nestedBlocks = [];
-    for (const entry of declarations || []) {
-      if (entry.property) {
-        plainDeclarations.push(entry);
-      } else {
-        nestedBlocks.push(entry);
+    // Most rules contain no nested blocks. Keep the existing declaration
+    // array (and everything cached for it) in that case.
+    let plainDeclarations = declarations || [];
+    let nestedBlocks = NO_NESTED_BLOCKS;
+    const firstBlock = plainDeclarations.findIndex((entry) => !entry.property);
+    if (firstBlock !== -1) {
+      plainDeclarations = declarations.slice(0, firstBlock);
+      nestedBlocks = [];
+      for (let index = firstBlock; index < declarations.length; index++) {
+        const entry = declarations[index];
+        (entry.property ? plainDeclarations : nestedBlocks).push(entry);
       }
     }
     partition = {
@@ -333,42 +339,18 @@ function getSelectorListKey (selectors) {
   return selectorListKey;
 }
 
-/**
- * The longhand names of each positional shorthand, listed once at load time
- * rather than spread out of their set on every rule examined.
- *
- * @type {Array<Array<string>>}
- */
-const POSITIONAL_LONGHAND_LISTS = POSITIONAL_SHORTHAND_NAMES.map((shorthand) => {
-  return [...getLonghandsOf(shorthand)];
-});
+// Only positional shorthands and their longhands affect this guard. Avoid
+// constructing selector keys and property sets for every other rule.
+const POSITIONAL_SHORTHANDS = new Set(POSITIONAL_SHORTHAND_NAMES);
+const POSITIONAL_LONGHANDS = new Set(POSITIONAL_SHORTHAND_NAMES.flatMap((name) => {
+  return [...getLonghandsOf(name)];
+}));
 
 /**
- * Records the positional shorthands a rule declares that a later rule with the
- * same selectors overrides one of the longhands of.
+ * Finds positional shorthands followed by a longhand on the same selectors.
  *
- * @param {WeakMap<object, Set<string>>} foldableShorthands  The foldable shorthands of each rule, added to in place.
- * @param {object}                       rule                The rule declaring the shorthands.
- * @param {Array<string>}                declaredProperties  The properties the rule declares.
- * @param {Set<string>}                  laterProperties     The properties the later rules with the same selectors declare.
- */
-function recordFoldableShorthands (foldableShorthands, rule, declaredProperties, laterProperties) {
-  const shorthands = POSITIONAL_SHORTHAND_NAMES.filter((shorthand, shorthandIndex) => {
-    return declaredProperties.includes(shorthand) && POSITIONAL_LONGHAND_LISTS[shorthandIndex].some((longhand) => {
-      return laterProperties.has(longhand);
-    });
-  });
-  if (shorthands.length) {
-    foldableShorthands.set(rule, new Set(shorthands));
-  }
-}
-
-/**
- * Finds, for each rule of a list, the positional shorthands it declares that a
- * later rule with the same selectors overrides one of the longhands of.
- *
- * @param  {Array}                        rules  The sibling AST entries about to be merged.
- * @return {WeakMap<object, Set<string>>}        The foldable shorthands of each rule that has any.
+ * @param  {Array}   rules  The sibling entries about to be merged.
+ * @return {WeakMap}        The potentially foldable shorthands by rule.
  */
 function findShorthandsFoldableAcrossRules (rules) {
   const foldableShorthands = new WeakMap();
@@ -378,20 +360,33 @@ function findShorthandsFoldableAcrossRules (rules) {
     if (rule.type !== 'rule' || !rule.selectors?.length) {
       continue;
     }
-    const selectorKey = getSelectorListKey(rule.selectors);
-    let laterProperties = laterPropertiesBySelectorKey.get(selectorKey);
-    const declaredProperties = partitionRuleBody(rule.declarations).plainDeclarations.map((declaration) => {
-      return declaration.property;
-    });
-    if (laterProperties) {
-      recordFoldableShorthands(foldableShorthands, rule, declaredProperties, laterProperties);
-    } else {
-      laterProperties = new Set();
-      laterPropertiesBySelectorKey.set(selectorKey, laterProperties);
+    let selectorKey;
+    let additions;
+    for (const { property } of rule.declarations || []) {
+      if (POSITIONAL_LONGHANDS.has(property)) {
+        additions ??= [];
+        additions.push(property);
+      }
+      if (laterPropertiesBySelectorKey.size && POSITIONAL_SHORTHANDS.has(property)) {
+        selectorKey ??= getSelectorListKey(rule.selectors);
+        const later = laterPropertiesBySelectorKey.get(selectorKey);
+        if (later && propertySetsOverlap(later, getLonghandsOf(property))) {
+          const foldable = foldableShorthands.get(rule) || new Set();
+          foldable.add(property);
+          foldableShorthands.set(rule, foldable);
+        }
+      }
     }
-    // Only earlier rules read the set from here on, so it grows in place
-    for (const property of declaredProperties) {
-      laterProperties.add(property);
+    if (additions) {
+      selectorKey ??= getSelectorListKey(rule.selectors);
+      const later = laterPropertiesBySelectorKey.get(selectorKey);
+      if (later) {
+        for (const property of additions) {
+          later.add(property);
+        }
+      } else {
+        laterPropertiesBySelectorKey.set(selectorKey, new Set(additions));
+      }
     }
   }
   return foldableShorthands;
@@ -520,14 +515,32 @@ function holdsBackPartialShorthandMerge (rule, movedProperties, keptProperties) 
  * with an equal value. The check stops at the first declaration that is not
  * restated, so the values of the rest are never compared.
  *
- * @param  {Array}   declarations                The declarations that must be restated.
- * @param  {Map}     laterDeclarationByProperty  The later rule's last declaration of each property.
- * @return {boolean}                             True when every declaration is restated.
+ * @param  {Array}   declarations  The declarations that must be restated.
+ * @param  {Array}   later         The later rule's plain declarations.
+ * @return {boolean}               True if every earlier property is restated by the later rule.
  */
-function isRestatedBy (declarations, laterDeclarationByProperty) {
+function isRestatedBy (declarations, later) {
+  // Small bodies are much cheaper to scan than to turn into maps. Keep the
+  // last declaration of each property in both cases, including fallbacks.
+  if (later.length <= 8) {
+    for (const declaration of declarations) {
+      let index = later.length - 1;
+      while (index >= 0 && later[index].property !== declaration.property) {
+        index--;
+      }
+      if (index < 0 || getComparableValue(later[index]) !== getComparableValue(declaration)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  const byProperty = new Map();
+  for (const declaration of later) {
+    byProperty.set(declaration.property, declaration);
+  }
   return declarations.every((declaration) => {
-    const laterDeclaration = laterDeclarationByProperty.get(declaration.property);
-    return laterDeclaration !== undefined && getComparableValue(laterDeclaration) === getComparableValue(declaration);
+    const match = byProperty.get(declaration.property);
+    return match && getComparableValue(match) === getComparableValue(declaration);
   });
 }
 
@@ -568,8 +581,7 @@ function mergeRuleIntoPredecessor (previousRule, rule) {
     previousRule?.type === 'rule' &&
     previousRule.selectors?.length &&
     rule.type === 'rule' &&
-    rule.selectors?.length &&
-    canShareSelectorList(previousRule.selectors, rule.selectors)
+    rule.selectors?.length
   );
   if (!isMergeableRulePair) {
     return null;
@@ -579,16 +591,8 @@ function mergeRuleIntoPredecessor (previousRule, rule) {
   if (!previousBody.plainDeclarations.length || !currentBody.plainDeclarations.length) {
     return null;
   }
-  // The last declaration of each property is the one a restated value is read from
-  const currentDeclarationByProperty = new Map(
-    currentBody.plainDeclarations.map((declaration) => {
-      return [declaration.property, declaration];
-    })
-  );
-  // `all` rewrites every other property, so the later rule restating a value is
-  // no promise that it applies the same way once `all` has run.
-  const currentResetsEverything = currentDeclarationByProperty.has('all');
-  if (currentResetsEverything || !isRestatedBy(previousBody.plainDeclarations, currentDeclarationByProperty)) {
+  if (!isRestatedBy(previousBody.plainDeclarations, currentBody.plainDeclarations) ||
+    hasAllProperty(rule) || !canShareSelectorList(previousRule.selectors, rule.selectors)) {
     return null;
   }
   const previousNesting = nestedBlocksSignature(previousBody.nestedBlocks);
@@ -1057,6 +1061,9 @@ function getFoldEntryWrites (foldIndex, entry) {
  */
 function recordNestableRule (foldIndex, rule, index) {
   const { nestableIndexes } = foldIndex;
+  if (rule.selectors?.length === 1 && !nestableIndexes.length) {
+    return;
+  }
   const position = findFirstPositionAtLeast(nestableIndexes, index);
   const wasNestable = nestableIndexes[position] === index;
   const isNestable = selectorsShareNestingParent(rule.selectors || []);
@@ -1135,9 +1142,13 @@ function findFoldStopIndex (foldIndex, ruleWrites) {
  * @return {boolean}            True when only comments and split remainders follow the index.
  */
 function passesOnlySplitRemainders (result, stopIndex, foldIndex) {
-  return result.slice(stopIndex + 1).every((entry) => {
-    return entry.type === 'comment' || foldIndex.splitRemainders.has(entry);
-  });
+  for (let index = result.length - 1; index > stopIndex; index--) {
+    const entry = result[index];
+    if (entry.type !== 'comment' && !foldIndex.splitRemainders.has(entry)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -1173,6 +1184,9 @@ function foldIntoRestatingRule (result, rule, foldIndex) {
     return true;
   }
 
+  if (!foldIndex.nestableIndexes.length && !foldIndex.splitRemainders.has(result[previousRuleIndex])) {
+    return false;
+  }
   const stopIndex = findFoldStopIndex(foldIndex, getFoldEntryWrites(foldIndex, rule));
   if (stopIndex < 0 || stopIndex === previousRuleIndex) {
     return false;
@@ -1249,6 +1263,7 @@ let mergeFactsByDeclarations = new WeakMap();
  * reused.
  */
 function clearRunMeasureCaches () {
+  whitespaceNormalizedSelectors.clear();
   runMeasureContext = null;
   mergeFactsByDeclarations = new WeakMap();
 }
@@ -1637,14 +1652,15 @@ function canShareFactsSelectorLists (firstFacts, secondFacts) {
  * again for the whole run. Either merge only happens when nothing it moves
  * changes the cascade, and the result is smaller.
  *
- * @param  {Array}  runFacts  The merge facts of the consecutive rules.
+ * @param  {Array}  rules     The consecutive rules.
+ * @param  {Array}  runFacts  The lazily collected facts for those rules.
  * @param  {number} start     The index the runs start at.
  * @param  {object} context   The context from `getRunMeasureContext`.
  * @return {object}           The exclusive `runEnd` of the longest combinable run, and the ascending `mergingEnds` of the runs that would merge, each with the characters it saves.
  */
-function findMergingRunEnds (runFacts, start, context) {
+function findMergingRunEnds (rules, runFacts, start, context) {
   const mergingEnds = [];
-  const firstFacts = runFacts[start];
+  const firstFacts = runFacts[start] ??= getRuleMergeFacts(rules[start], context);
   if (firstFacts.preventsMerge) {
     return {
       mergingEnds,
@@ -1671,7 +1687,7 @@ function findMergingRunEnds (runFacts, start, context) {
   let restatesFirstRule = true;
   let end = start + 1;
   while (end < runFacts.length) {
-    const facts = runFacts[end];
+    const facts = runFacts[end] ??= getRuleMergeFacts(rules[end], context);
     if (facts.preventsMerge || !canShareFactsSelectorLists(firstFacts, facts)) {
       break;
     }
@@ -1721,7 +1737,10 @@ function findMergingRunEnds (runFacts, start, context) {
  * @return {object|null}              The `end` of the merged run and the `mergedRules` replacing it, or null when no run merged.
  */
 function mergeBestRun (rules, start, mergingEnds) {
-  const candidates = [...mergingEnds].sort((first, second) => {
+  if (!mergingEnds.length) {
+    return null;
+  }
+  const candidates = mergingEnds.sort((first, second) => {
     return second.savings - first.savings || second.end - first.end;
   });
   for (const { end } of candidates) {
@@ -1762,6 +1781,36 @@ function forgetChangedRuns (failedRunEnds, mergeStart, longestFailedRunSpan) {
 }
 
 /**
+ * Tests small pairs directly. For large bodies let the indexed comparison
+ * handle them, so rules with many distinct properties still scale linearly.
+ *
+ * @param  {object}  first   The earlier rule.
+ * @param  {object}  second  The rule immediately after it.
+ * @return {boolean}         Whether a common declaration is possible.
+ */
+function mayShareDeclaration (first, second) {
+  const left = first.declarations;
+  const right = second.declarations;
+  if (!left?.length || !right?.length) {
+    return false;
+  }
+  if (left.length * right.length > 32) {
+    return true;
+  }
+  for (const declaration of left) {
+    if (!declaration.property) {
+      return false;
+    }
+    for (const other of right) {
+      if (declaration.property === other.property && getComparableValue(declaration) === getComparableValue(other)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Starts an empty run of adjacent rules for `mergeByDeclarations` to combine.
  * Comments may sit between the rules of a run, so each is recorded by the rule
  * it precedes: `commentsBefore[i]` holds the comments just before rule `i`,
@@ -1772,7 +1821,7 @@ function forgetChangedRuns (failedRunEnds, mergeStart, longestFailedRunSpan) {
 function createRuleRun () {
   return {
     rules: [],
-    commentsBefore: [[]]
+    commentsBefore: null
   };
 }
 
@@ -1784,7 +1833,9 @@ function createRuleRun () {
  */
 function addRuleToRun (run, rule) {
   run.rules.push(rule);
-  run.commentsBefore.push([]);
+  if (run.commentsBefore) {
+    run.commentsBefore.push([]);
+  }
 }
 
 /**
@@ -1794,6 +1845,7 @@ function addRuleToRun (run, rule) {
  * @param {object} comment  The AST comment node to add.
  */
 function addCommentToRun (run, comment) {
+  run.commentsBefore ??= Array.from({ length: run.rules.length + 1 }, () => []);
   run.commentsBefore.at(-1).push(comment);
 }
 
@@ -1825,6 +1877,9 @@ function moveCommentsSpannedByMerge (commentsBefore, start, end, mergedRuleCount
  * @return {Array}       The rules and comments of the run.
  */
 function listRuleRunEntries (run) {
+  if (!run.commentsBefore) {
+    return run.rules;
+  }
   const entries = [];
   run.rules.forEach((rule, index) => {
     entries.push(...run.commentsBefore[index], rule);
@@ -1856,35 +1911,57 @@ function mergeAdjacentRuleRunBySubruns (run) {
     return listRuleRunEntries(run);
   }
   const context = getRunMeasureContext();
-  const getFacts = (rule) => {
-    return getRuleMergeFacts(rule, context);
-  };
   // The exclusive end of the longest combinable run at each start index that
   // has already failed to merge, kept until a merge changes a rule it reached
   const failedRunEnds = [];
   let longestFailedRunSpan = 0;
-  const runFacts = rules.map(getFacts);
+  const runFacts = new Array(rules.length);
+  let packed = null;
+  let nextPack = 0;
   let start = 0;
   while (start < rules.length - 1) {
     if (failedRunEnds[start] !== undefined) {
       start++;
       continue;
     }
-    const { mergingEnds, runEnd } = findMergingRunEnds(runFacts, start, context);
-    const merge = mergeBestRun(rules, start, mergingEnds);
+    // A common declaration must already occur in the first two rules.
+    // Most adjacent pairs fail here, before allocating any run metadata.
+    if (!mayShareDeclaration(rules[start], rules[start + 1])) {
+      failedRunEnds[start] = start + 1;
+      longestFailedRunSpan = Math.max(longestFailedRunSpan, 1);
+      start++;
+      continue;
+    }
+    let runEnd = packed && start < packed.end && start >= packed.start ?
+      failedRunEnd(packed, start, rules.length) :
+      0;
+    let merge = null;
+    if (!runEnd) {
+      const measured = findMergingRunEnds(rules, runFacts, start, context);
+      runEnd = measured.runEnd;
+      merge = mergeBestRun(rules, start, measured.mergingEnds);
+    }
     if (!merge) {
+      if (start >= nextPack && runEnd - start >= 16) {
+        packed = packRun(runFacts, start + 1, runEnd);
+        nextPack = packed?.end ?? runEnd;
+      }
       failedRunEnds[start] = runEnd;
       longestFailedRunSpan = Math.max(longestFailedRunSpan, runEnd - start);
       start++;
       continue;
     }
+    packed = null;
+    nextPack = 0;
     const mergedWholeRun = start === 0 && merge.end === rules.length;
-    moveCommentsSpannedByMerge(commentsBefore, start, merge.end, merge.mergedRules.length);
+    if (commentsBefore) {
+      moveCommentsSpannedByMerge(commentsBefore, start, merge.end, merge.mergedRules.length);
+    }
     rules.splice(start, merge.end - start, ...merge.mergedRules);
     if (mergedWholeRun) {
       break;
     }
-    runFacts.splice(start, merge.end - start, ...merge.mergedRules.map(getFacts));
+    runFacts.splice(start, merge.end - start, ...new Array(merge.mergedRules.length));
     start = forgetChangedRuns(failedRunEnds, start, longestFailedRunSpan);
   }
   return listRuleRunEntries(run);
@@ -1897,7 +1974,12 @@ function mergeAdjacentRuleRunBySubruns (run) {
  * @return {Array}        A new array of rules with declaration-compatible consecutive rules combined.
  */
 function mergeByDeclarations (rules) {
-  foldableShorthandsByRule = findShorthandsFoldableAcrossRules(rules);
+  if (rules.length < 2) {
+    return rules;
+  }
+  if (partialShorthandGuard.enforced) {
+    foldableShorthandsByRule = findShorthandsFoldableAcrossRules(rules);
+  }
   const result = [];
   const foldIndex = createFoldIndex();
   for (const rule of rules) {

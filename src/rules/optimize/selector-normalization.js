@@ -50,6 +50,9 @@ function computeNormalizedSelector (selector) {
  * @return {string}           The normalized selector.
  */
 function normalizeSelector (selector) {
+  if (!/[\s(]/.test(selector) && !selector.includes('::')) {
+    return selector;
+  }
   let normalized = normalizedSelectorCache.get(selector);
   if (normalized === undefined) {
     normalized = computeNormalizedSelector(selector);

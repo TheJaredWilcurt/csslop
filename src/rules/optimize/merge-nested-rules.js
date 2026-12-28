@@ -126,6 +126,9 @@ function mergeNestedRuleBody (declaration) {
  * @return {Array}               The declaration list with mergeable nested rules combined.
  */
 function mergeConsecutiveNestedRules (declarations) {
+  if (!declarations.some((entry) => entry.type === 'rule')) {
+    return declarations;
+  }
   const recursed = declarations.map(mergeNestedRuleBody);
 
   const result = [];

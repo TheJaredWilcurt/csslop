@@ -73,6 +73,9 @@ function expandNestedRuleBodies (rules) {
  * @return {string}                 The shorter equivalent selector.
  */
 function shortenRepeatedNestingSelector (parentSelector, childSelector) {
+  if (!childSelector.startsWith('&' + parentSelector)) {
+    return childSelector;
+  }
   const parentTokens = tokenizeCssValue(parentSelector);
   const isClass = parentTokens.length === 2 && parentTokens[0].text === '.' && parentTokens[1].type === 'ident';
   const isIdentifier = parentTokens.length === 1 && parentTokens[0].type === 'hash';
@@ -203,6 +206,9 @@ function isExpansionShorter (rule, expandedRules) {
  * @return {Array}               A new array of rules with pure-nested rules expanded.
  */
 function expandPureNestedRules (inputRules, isNested = false) {
+  if (!inputRules.some((entry) => entry.type === 'rule' && entry.declarations?.some(isNestedRule))) {
+    return inputRules;
+  }
   const rules = expandNestedRuleBodies(inputRules);
   const flatSelectors = new Set();
   for (const rule of rules) {

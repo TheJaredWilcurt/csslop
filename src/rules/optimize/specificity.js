@@ -60,6 +60,9 @@ function isSelectorNameCharacter (characterCode) {
  * @return {number}         Negative, zero, or positive per standard comparison.
  */
 function compareSpecificity (first, second) {
+  if (first === second) {
+    return 0;
+  }
   return (
     (first[0] - second[0]) ||
     (first[1] - second[1]) ||
@@ -182,6 +185,10 @@ function clearSpecificityCache () {
  * @return {object}               The `strongest` and `weakest` [ids, classes, types] tuples.
  */
 function computeSpecificityRange (selectorList) {
+  if (!selectorList.includes(',')) {
+    const specificity = computeSpecificity(selectorList);
+    return { strongest: specificity, weakest: specificity };
+  }
   let strongest = [0, 0, 0];
   let weakest = null;
   for (const selector of splitTopLevelCommaList(selectorList)) {
@@ -194,8 +201,8 @@ function computeSpecificityRange (selectorList) {
     }
   }
   return {
-    strongest: Object.freeze(strongest),
-    weakest: Object.freeze(weakest || [0, 0, 0])
+    strongest,
+    weakest: weakest || [0, 0, 0]
   };
 }
 
@@ -225,6 +232,9 @@ function getSpecificityRange (selectorList) {
 function getRuleSpecificityRange (selectors) {
   if (!selectors) {
     return getSpecificityRange('');
+  }
+  if (selectors.length === 1) {
+    return getSpecificityRange(selectors[0]);
   }
   let range = specificityRangeBySelectors.get(selectors);
   if (!range) {

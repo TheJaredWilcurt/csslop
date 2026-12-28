@@ -4,6 +4,8 @@
 
 import { collapseBorderTrioWithPerEdgeOverrides } from '../../declarations/border.js';
 import { deduplicateDeclarations } from '../../declarations/process.js';
+import { minifyValue } from '../../value/minify.js';
+import { clearVendorPrefixCache } from '../selectors.js';
 import { stringifyRule } from '../stringify.js';
 
 import {
@@ -16,6 +18,10 @@ import {
   reorderLayerBlocksToMatchStatement,
   simplifyNestedMediaRules
 } from './at-rules.js';
+import {
+  clearOverridablePropertyCache,
+  isImportantDeclaration
+} from './declaration-writes.js';
 import { removeEmptyRules } from './empty-rules.js';
 import { expandPureNestedRules } from './expand-nesting.js';
 import {
@@ -83,6 +89,8 @@ const optimizedRuleListsByContent = new Map();
  * filled them.
  */
 function clearOptimizationCaches () {
+  clearVendorPrefixCache();
+  clearOverridablePropertyCache();
   clearSpecificityCache();
   clearNormalizedSelectorCache();
   clearCandidateParentSelectorCache();
@@ -878,6 +886,41 @@ function chooseShorterForm (forms, context) {
 }
 
 /**
+ * A list of distinct, simple selectors with one declaration apiece has no
+ * nesting, overrides or shared subsets to extract. Identical declarations
+ * can still combine, but only until the next write of the same property,
+ * which always blocks moving an earlier rule past it. Check the same value
+ * and importance keys as both merge passes before skipping the pipeline.
+ *
+ * @param  {Array}   rules  A deduplicated list of siblings.
+ * @return {boolean}        Whether only the final stringification remains.
+ */
+function hasIndependentRules (rules) {
+  const selectors = new Set();
+  const lastByProperty = new Map();
+  for (const rule of rules) {
+    if (rule.type !== 'rule' || rule.selectors?.length !== 1 || rule.declarations?.length !== 1) {
+      return false;
+    }
+    const selector = rule.selectors[0];
+    const declaration = rule.declarations[0];
+    if (!/^[.#]?[\w-]+$/.test(selector) || selectors.has(selector) ||
+      declaration.type !== 'declaration' || !declaration.property || !declaration.value) {
+      return false;
+    }
+    selectors.add(selector);
+    const value = minifyValue(declaration);
+    const previous = lastByProperty.get(declaration.property);
+    const signature = isImportantDeclaration(declaration) ? value + '!important' : value;
+    if (previous && (previous.value === value || previous.signature === signature)) {
+      return false;
+    }
+    lastByProperty.set(declaration.property, { signature, value });
+  }
+  return true;
+}
+
+/**
  * Optimizes a list of sibling entries, trying each of its forms and keeping
  * the one with the shorter output.
  *
@@ -886,6 +929,9 @@ function chooseShorterForm (forms, context) {
  * @return {Array}           The optimized rules.
  */
 function optimizeAndMeasureRuleList (rules, context) {
+  if (hasIndependentRules(rules)) {
+    return rules;
+  }
   const forms = createRuleListForms(rules);
   for (const form of forms) {
     form.rules = runOptimizationPassesFrom(0, form.input, context, null);
@@ -1004,6 +1050,9 @@ function optimizeFormsWithoutGuard (forms, context) {
  * @return {Array}           The minified CSS string of each optimized rule.
  */
 function optimizeAndStringifyRuleList (rules, context) {
+  if (hasIndependentRules(rules)) {
+    return stringifyRuleList(rules, context);
+  }
   const forms = createRuleListForms(rules);
   const guardedOutput = optimizeFormsWithGuard(forms, context);
   if (!wasPartialShorthandMergeBlocked()) {

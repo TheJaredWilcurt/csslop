@@ -331,3 +331,31 @@ Two different cases:
 1. After all other code edits, run `npm run lint` and ensure the linter passes.
 1. When all done, run the `beep` command to alert me you finished.
 ```
+
+### Rust/Wasm optimizations
+
+The bundled Rust WebAssembly module scans long ASCII strings for delimiters
+and scores overlapping runs of CSS rules. It packs declaration identifiers and
+sizes into a reusable 256 KiB buffer to skip merges that cannot save space.
+JavaScript checks the cascade before applying any merge and handles unsupported
+inputs or environments without WebAssembly. The public `minifyCSS` API stays
+synchronous.
+
+To rebuild the checked-in module after changing `wasm/src/`, install Rust
+and the `wasm32-unknown-unknown` target, then run `npm run build:wasm`. Run
+`npm test` for the CSS fixtures and the Wasm/JavaScript differential tests.
+Use `npm run benchmark -- path/to/file.css` to measure complete minification
+passes and record an output hash.
+
+To run the CSS fixtures with Wasm enabled and with the JavaScript fallback, run
+`npm run test:compare`. To compare end-to-end timings and verify identical
+output, run `npm run benchmark:compare` or supply your own CSS files.
+
+```sh
+npm run benchmark:compare -- path/to/first.css path/to/second.css
+```
+
+The benchmark warms up both modes and reports five samples, their medians, and
+the JavaScript median divided by the Wasm median (greater than 1 is faster with
+Wasm). Both modes use the current JavaScript optimizations. Short searches
+and small rule groups may never use Wasm, so results vary with the input.

@@ -145,3 +145,5 @@ vite.config.ts.timestamp-*
 site/
 public/real/
 public/real.json
+
+/wasm/target/

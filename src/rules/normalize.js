@@ -14,7 +14,10 @@ import {
 import { shortenNumericText } from '../value/numbers.js';
 
 import { minifyAttributeSelectors } from './attribute-selectors.js';
-import { unwrapSingleArgumentIsFunctions } from './selectors.js';
+import {
+  LEGACY_PSEUDO_ELEMENT_NAMES,
+  unwrapSingleArgumentIsFunctions
+} from './selectors.js';
 
 /**
  * Converts legacy pseudo-elements to their single-colon spelling without
@@ -24,7 +27,9 @@ import { unwrapSingleArgumentIsFunctions } from './selectors.js';
  * @return {string}           The selector with recognized pseudo-elements shortened.
  */
 function normalizeLegacyPseudoElements (selector) {
-  const legacyPseudoElements = new Set(['before', 'after', 'first-letter', 'first-line']);
+  if (!selector.includes('::')) {
+    return selector;
+  }
   let normalized = '';
   let index = 0;
   while (index < selector.length) {
@@ -66,7 +71,7 @@ function normalizeLegacyPseudoElements (selector) {
         nameEndIndex++;
       }
       const pseudoElementName = selector.slice(nameStartIndex, nameEndIndex).toLowerCase();
-      if (legacyPseudoElements.has(pseudoElementName)) {
+      if (LEGACY_PSEUDO_ELEMENT_NAMES.has(pseudoElementName)) {
         normalized += ':' + selector.slice(nameStartIndex, nameEndIndex);
         index = nameEndIndex;
         continue;
@@ -86,6 +91,9 @@ function normalizeLegacyPseudoElements (selector) {
  */
 function unescapeIdent (identifier) {
   // Match CSS unicode escapes: backslash + 1-6 hex digits + optional trailing whitespace
+  if (!identifier.includes('\\')) {
+    return identifier;
+  }
   return identifier.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (match, hex) => {
     return resolveUnicodeEscape(hex) ?? match;
   });
@@ -99,6 +107,9 @@ function unescapeIdent (identifier) {
  */
 function unescapeSelector (selector) {
   // Match CSS unicode escapes: backslash + 1-6 hex digits + optional trailing whitespace
+  if (!selector.includes('\\')) {
+    return selector;
+  }
   return selector.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (match, hex, offset) => {
     const character = resolveUnicodeEscape(hex);
     if (character === null) {
@@ -225,14 +236,19 @@ function normalizeRuleSelectors (rules) {
     if (rule?.selectors?.length) {
       const hasSiblingSelectors = rule.selectors.length > 1;
       const normalizedSelectors = rule.selectors.map((selector) => {
-        const spacingNormalized = minifyAttributeSelectors(normalizeSelectorWhitespace(selector));
+        const spaced = /\s/.test(selector) ? normalizeSelectorWhitespace(selector) : selector;
+        const spacingNormalized = spaced.includes('[') ? minifyAttributeSelectors(spaced) : spaced;
         return unwrapSingleArgumentIsFunctions(normalizeLegacyPseudoElements(spacingNormalized), hasSiblingSelectors);
       });
       // A lone selector has nothing to repeat
       rule.selectors = hasSiblingSelectors ? [...new Set(normalizedSelectors)] : normalizedSelectors;
     }
-    normalizeRuleSelectors(rule?.rules);
-    normalizeRuleSelectors(rule?.declarations);
+    if (rule.rules) {
+      normalizeRuleSelectors(rule.rules);
+    }
+    if (rule.declarations) {
+      normalizeRuleSelectors(rule.declarations);
+    }
   }
 }
 

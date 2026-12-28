@@ -547,6 +547,15 @@ function lookupMinifiedSelectorList (selectors, isNestingParent) {
  * @return {string}                   The comma-separated minified selector list.
  */
 function getMinifiedSelectorList (selectors, isNestingParent) {
+  // No list rewrites or functional pseudo-classes apply to an ordinary lone
+  // selector. Avoid constructing a cache key and arrays for a single string.
+  if (selectors.length === 1 && !selectors[0].includes('(') && !selectors[0].includes('\\')) {
+    const selector = selectors[0];
+    if (!/[\s*[]/.test(selector) && !selector.includes('::')) {
+      return selector;
+    }
+    return minifySelector(selector);
+  }
   let minifiedForms = minifiedFormsBySelectors.get(selectors);
   if (!minifiedForms) {
     minifiedForms = {
@@ -598,6 +607,9 @@ function stringifyRule (rule, context) {
     // If we have `.foo { .bar { color: red; } }`, the inner rule is a declaration of type 'rule' with selectors: ['.bar'].
     // The previous stringifyRule recursively calls stringifyRule.
 
+    if (declarations.length === 1 && declarations[0].type === 'declaration' && declarations[0].property) {
+      return output.join('') + stringifyStyleDeclaration(declarations[0], context) + '}';
+    }
     let innerDeclarations = declarations.filter((declaration) => {
       return !isNestedRule(declaration);
     });
