@@ -6,6 +6,7 @@ public/
 scripts/
 site/
 tests/
+wasm/
 .editorconfig
 .gitignore
 .npmignore

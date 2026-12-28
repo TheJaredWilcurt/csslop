@@ -12,31 +12,61 @@ import {
 import { normalizeSelector } from './selector-normalization.js';
 
 /**
- * Files a rule-level map under every normalized selector of a rule, so each
- * selector lists the maps of the rules it appears in, in rule order, along
- * with the position of the last of those rules. One map is shared by every
- * selector of the rule, instead of every selector copying each of its entries.
+ * Index only writes that a preceding rule might actually ask about. Most
+ * selectors occur just once. Remember their names, then build a shared map
+ * of a later rule's writes only on the first hit among its selectors.
+ * Conditional groups can be overridden by a later unconditional rule, but
+ * their own writes never override an unconditional rule.
  *
- * @param {Map}    mapsBySelector  Map of normalized selector to its `lastRuleIndex`, `ruleMaps`, and `mergedMap`, added to in place.
- * @param {Array}  selectors       The rule's selectors.
- * @param {Map}    ruleMap         The map describing what the rule declares.
- * @param {number} ruleIndex       The position of the rule.
+ * @param  {Array}   rules      The sibling rules to scan.
+ * @param  {boolean} multiOnly  Whether only multi-selector rules ask about later declarations.
+ * @return {Map}                Later writes by normalized selector, in rule order.
  */
-function fileRuleMapUnderSelectors (mapsBySelector, selectors, ruleMap, ruleIndex) {
-  for (const selector of selectors) {
-    const normalizedSelector = normalizeSelector(selector);
-    const selectorMaps = mapsBySelector.get(normalizedSelector);
-    if (selectorMaps) {
-      selectorMaps.lastRuleIndex = ruleIndex;
-      selectorMaps.ruleMaps.push(ruleMap);
-    } else {
-      mapsBySelector.set(normalizedSelector, {
-        lastRuleIndex: ruleIndex,
-        mergedMap: null,
-        ruleMaps: [ruleMap]
-      });
+function indexLaterWrites (rules, multiOnly) {
+  const seen = new Set();
+  const laterWrites = new Map();
+  for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
+    const rule = rules[ruleIndex];
+    if (rule.type !== 'rule') {
+      if (!multiOnly && CONDITIONAL_GROUPING_TYPES.has(rule.type)) {
+        for (const child of rule.rules || []) {
+          if (child.type === 'rule') {
+            for (const selector of child.selectors || []) {
+              seen.add(normalizeSelector(selector));
+            }
+          }
+        }
+      }
+      continue;
+    }
+    if (!rule.selectors?.length || (multiOnly && !seen.size && rule.selectors.length < 2)) {
+      continue;
+    }
+    let writes;
+    for (const selector of rule.selectors) {
+      const key = normalizeSelector(selector);
+      if (!seen.has(key)) {
+        if (!multiOnly || rule.selectors.length > 1) {
+          seen.add(key);
+        }
+        continue;
+      }
+      writes ??= multiOnly ?
+        collectDeclaredIndexes(rule.declarations || [], ruleIndex) :
+        collectRuleCoverage(rule.declarations || [], ruleIndex);
+      if (!writes.size) {
+        continue;
+      }
+      const previous = laterWrites.get(key);
+      if (previous) {
+        previous.lastRuleIndex = ruleIndex;
+        previous.ruleMaps.push(writes);
+      } else {
+        laterWrites.set(key, { lastRuleIndex: ruleIndex, mergedMap: null, ruleMaps: [writes] });
+      }
     }
   }
+  return laterWrites;
 }
 
 /**
@@ -45,7 +75,7 @@ function fileRuleMapUnderSelectors (mapsBySelector, selectors, ruleMap, ruleInde
  * in a single rule reads that rule's own map, and the maps of any other
  * selector are only merged once it is first asked about.
  *
- * @param  {object|undefined} selectorMaps  The entry `fileRuleMapUnderSelectors` filed under the selector.
+ * @param  {object|undefined} selectorMaps  The entry `indexLaterWrites` filed under the selector.
  * @return {Map|undefined}                  The merged map, or undefined when no rule was filed under the selector.
  */
 function getMergedSelectorMap (selectorMaps) {
@@ -69,31 +99,20 @@ function getMergedSelectorMap (selectorMaps) {
 }
 
 /**
- * Indexes, for every normalized selector in the stylesheet, the last rule that
- * declares each property under it. Comparing that index against a rule's own
- * position answers "is this selector's property overridden later" in constant
- * time, instead of rescanning and renormalizing every following rule.
+ * Records the position of a rule for every property it declares directly.
  *
- * @param  {Array} rules  The flat list of AST rule nodes.
- * @return {Map}          Map of normalized selector to the `lastRuleIndex` of the last rule declaring anything under it, with the maps of property name to its last declaring rule index read through `getMergedSelectorMap`.
+ * @param  {Array}  entries    The entries of the rule's body.
+ * @param  {number} ruleIndex  The rule's position.
+ * @return {Map}               The position by property name.
  */
-function indexLastDeclaringRuleBySelector (rules) {
-  const lastRuleIndexBySelector = new Map();
-  rules.forEach((rule, ruleIndex) => {
-    if (rule.type !== 'rule' || !rule.selectors) {
-      return;
+function collectDeclaredIndexes (entries, ruleIndex) {
+  const indexes = new Map();
+  for (const entry of entries) {
+    if (entry.type === 'declaration') {
+      indexes.set(entry.property, ruleIndex);
     }
-    const ruleIndexByProperty = new Map();
-    for (const declaration of rule.declarations || []) {
-      if (declaration.type === 'declaration') {
-        ruleIndexByProperty.set(declaration.property, ruleIndex);
-      }
-    }
-    if (ruleIndexByProperty.size) {
-      fileRuleMapUnderSelectors(lastRuleIndexBySelector, rule.selectors, ruleIndexByProperty, ruleIndex);
-    }
-  });
-  return lastRuleIndexBySelector;
+  }
+  return indexes;
 }
 
 /**
@@ -102,7 +121,7 @@ function indexLastDeclaringRuleBySelector (rules) {
  * overridden if a subsequent rule contains that selector (as its only
  * selector or among its selectors) and declares the same property.
  *
- * @param  {Map}     lastRuleIndexBySelector  The index built by `indexLastDeclaringRuleBySelector`.
+ * @param  {Map}     lastRuleIndexBySelector  The index built by `indexLaterWrites`.
  * @param  {number}  startIndex               The index of the current rule (search starts after this).
  * @param  {string}  selector                 The normalized selector to check.
  * @param  {string}  property                 The CSS property name to check.
@@ -117,7 +136,7 @@ function isSelectorPropertyOverriddenLater (lastRuleIndexBySelector, startIndex,
  * Reports whether a rule after a position declares anything under every one
  * of a rule's selectors.
  *
- * @param  {Map}     lastRuleIndexBySelector  The index built by `indexLastDeclaringRuleBySelector`.
+ * @param  {Map}     lastRuleIndexBySelector  The index built by `indexLaterWrites`.
  * @param  {Array}   selectors                The rule's selectors.
  * @param  {number}  ruleIndex                The position of the rule.
  * @return {boolean}                          True when every selector is declared under by a later rule.
@@ -127,36 +146,6 @@ function isEverySelectorDeclaredLater (lastRuleIndexBySelector, selectors, ruleI
     const selectorDeclarations = lastRuleIndexBySelector.get(normalizeSelector(selector));
     return Boolean(selectorDeclarations) && selectorDeclarations.lastRuleIndex > ruleIndex;
   });
-}
-
-/**
- * Indexes, for every normalized selector in the stylesheet, the last rule that
- * covers each leaf property under it, where coverage follows the same "writes
- * to" model as `expandToOverridableProperties` (a later `border` declaration
- * on the same selector also overrides an earlier `border-color` on it), along
- * with whether that covering declaration is important. A last-covering entry
- * is consulted to answer "is every declaration this selector still gets from
- * the rule at position X re-declared later".
- *
- * Each selector also remembers the position of the last rule covering anything
- * under it, so a rule that no later rule covers any of its selectors in is
- * passed over without checking its declarations.
- *
- * @param  {Array} rules  The flat list of AST rule nodes.
- * @return {Map}          Map of normalized selector to its `lastRuleIndex`, with its map of covered leaf property name to `{ ruleIndex, important }` read through `getMergedSelectorMap`.
- */
-function indexFinalCoveringRuleBySelector (rules) {
-  const coverageBySelector = new Map();
-  rules.forEach((rule, ruleIndex) => {
-    if (rule.type !== 'rule' || !rule.selectors?.length) {
-      return;
-    }
-    const coverageByProperty = collectRuleCoverage(rule.declarations || [], ruleIndex);
-    if (coverageByProperty.size) {
-      fileRuleMapUnderSelectors(coverageBySelector, rule.selectors, coverageByProperty, ruleIndex);
-    }
-  });
-  return coverageBySelector;
 }
 
 /**
@@ -218,7 +207,7 @@ function isDeclarationOverriddenLater (coverageByProperty, declaration, ruleInde
  * rule's selectors. A rule with no such selector has nothing overridden later.
  *
  * @param  {Array}   selectors           The rule's selectors.
- * @param  {Map}     coverageBySelector  The index built by `indexFinalCoveringRuleBySelector`.
+ * @param  {Map}     coverageBySelector  The index built by `indexLaterWrites`.
  * @param  {number}  ruleIndex           The position of the rule among the top-level rules.
  * @return {boolean}                     True when a later rule covers something under one of the selectors.
  */
@@ -245,7 +234,7 @@ const CONDITIONAL_GROUPING_TYPES = new Set(['container', 'media', 'supports']);
  * so `removeEmptyRules` discards it.
  *
  * @param {object} rule                The AST rule node, pruned in place.
- * @param {Map}    coverageBySelector  The index built by `indexFinalCoveringRuleBySelector`.
+ * @param {Map}    coverageBySelector  The index built by `indexLaterWrites`.
  * @param {number} ruleIndex           The position of the rule, or of the grouping block holding it, among the top-level rules.
  */
 function removeOverriddenSelectorsFromRule (rule, coverageBySelector, ruleIndex) {
@@ -324,7 +313,10 @@ function removeFullyOverriddenSelectors (rules) {
   // Pruning a selector only ever shrinks lists: a covering entry that wins
   // today is supplied by a later rule, and pruning earlier rules never moves
   // coverage forward, so a single index built up front stays accurate.
-  const coverageBySelector = indexFinalCoveringRuleBySelector(rules);
+  const coverageBySelector = indexLaterWrites(rules, false);
+  if (!coverageBySelector.size) {
+    return rules;
+  }
 
   for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
     const entry = rules[ruleIndex];
@@ -352,7 +344,10 @@ function removeFullyOverriddenSelectors (rules) {
 function removeOverriddenMultiSelectorProperties (rules) {
   // Only rules that follow the one being pruned are ever consulted, and pruning
   // never adds a declaration, so a single index built up front stays accurate.
-  const lastRuleIndexBySelector = indexLastDeclaringRuleBySelector(rules);
+  const lastRuleIndexBySelector = indexLaterWrites(rules, true);
+  if (!lastRuleIndexBySelector.size) {
+    return rules;
+  }
 
   for (let ruleIndex = 0; ruleIndex < rules.length; ruleIndex++) {
     const rule = rules[ruleIndex];
@@ -535,6 +530,9 @@ function isSettledByEarlierRule (rules, rule, declaration, declaredProperties, l
   const earlier = rules[earlierIndex];
   if (!isDeclarationOnlyRule(earlier) || !endsWithSameWrite(earlier, declaration, declaredProperties)) {
     return false;
+  }
+  if (earlier.selectors.length === 1 && rule.selectors.length === 1) {
+    return normalizeSelector(earlier.selectors[0]) === normalizeSelector(rule.selectors[0]);
   }
   const earlierSelectors = new Set(earlier.selectors.map(normalizeSelector));
   return rule.selectors.every((selector) => {

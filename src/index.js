@@ -7,6 +7,7 @@ import {
   clearActiveCharset,
   setActiveCharset
 } from './context.js';
+import { clearLeafPropertyCache } from './declarations/config.js';
 import { clearIgnoredValueCache } from './declarations/invalid-values.js';
 import { analyzeStylesheet } from './phases/analyze.js';
 import { cleanStylesheet } from './phases/clean.js';
@@ -27,6 +28,7 @@ import { clearMinifiedValueCache } from './value/minify.js';
  * outlives the minification pass that filled it.
  */
 function clearMinificationCaches () {
+  clearLeafPropertyCache();
   clearMinifiedValueCache();
   clearIgnoredValueCache();
   clearMinifiedSelectorListCache();

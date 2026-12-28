@@ -45,6 +45,9 @@ function buildSelectorKey (rule) {
     return '';
   }
   // A decomposable `:is()` selects exactly what its parts select, so it is keyed by them
+  if (rule.selectors.length === 1 && !rule.selectors[0].trim().startsWith(':is(')) {
+    return normalizeSelector(rule.selectors[0]);
+  }
   const selectors = rule.selectors.flatMap(expandDecomposableIsSelector);
   // Most rules have a single selector, which is already its own sorted list
   if (selectors.length === 1) {

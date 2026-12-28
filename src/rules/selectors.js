@@ -37,7 +37,7 @@ const COMPOUND_SELECTOR_BOUNDARIES = '>+~ \t\n\r\f';
 function findNextFunctionCallOutsideStrings (text, functionCall, start) {
   // A token that appears nowhere in the selector cannot appear at its top
   // level either, and one search rules that out without walking every character
-  if (!text.toLowerCase().includes(functionCall)) {
+  if (!text.includes('(') || !text.toLowerCase().includes(functionCall)) {
     return -1;
   }
   let index = start;
@@ -913,6 +913,9 @@ function flattenNestingParentIsSelector (selector) {
  * @return {Array}            The selectors with redundant legacy forms combined.
  */
 function combineLegacyAnySelectors (selectors) {
+  if (selectors.length < 2 || !selectors.some((selector) => selector.includes('('))) {
+    return selectors;
+  }
   const legacyFunctions = [':-moz-any(', ':-webkit-any(', ':matches('];
   const groups = new Map();
   const entries = selectors.map((selector) => {
@@ -965,6 +968,9 @@ function countNestingSelectors (selector) {
   // selector without one is not tokenized at all
   if (!selector.includes('&')) {
     return 0;
+  }
+  if (selector.startsWith('&') && !selector.includes('&', 1)) {
+    return 1;
   }
   return tokenizeCssValue(selector).filter(isNestingSelectorToken).length;
 }
@@ -1053,6 +1059,11 @@ function collectVendorPrefixes (selector, prefixes) {
  */
 const vendorPrefixesBySelector = new Map();
 
+/** Releases input strings used to look up vendor-prefixed pseudo-classes. */
+function clearVendorPrefixCache () {
+  vendorPrefixesBySelector.clear();
+}
+
 /**
  * Returns the sorted vendor prefixes of a single selector, tokenizing the
  * selector only the first time it is seen.
@@ -1061,6 +1072,9 @@ const vendorPrefixesBySelector = new Map();
  * @return {string}           The comma-joined, sorted vendor prefixes.
  */
 function getSelectorVendorPrefixes (selector) {
+  if (!selector.includes(':-')) {
+    return '';
+  }
   let prefixText = vendorPrefixesBySelector.get(selector);
   if (prefixText === undefined) {
     const prefixes = new Set();
@@ -1115,6 +1129,9 @@ const vendorsBySelectorList = new WeakMap();
  * @return {string}            The comma-joined, sorted vendor prefixes.
  */
 function getSelectorListVendors (selectors) {
+  if (selectors.length === 1) {
+    return getSelectorVendorPrefixes(selectors[0]);
+  }
   let vendors = vendorsBySelectorList.get(selectors);
   if (vendors === undefined) {
     vendors = describeSelectorListVendors(selectors);
@@ -1168,6 +1185,7 @@ function canShareDescribedSelectorLists (firstSelectors, firstVendors, secondSel
 export {
   canShareDescribedSelectorLists,
   canShareSelectorList,
+  clearVendorPrefixCache,
   combineLegacyAnySelectors,
   containsNestingSelector,
   containsPseudoElement,
@@ -1180,6 +1198,7 @@ export {
   getSelectorListVendors,
   hasTopLevelCombinator,
   isUniversallyRecognizableSelector,
+  LEGACY_PSEUDO_ELEMENT_NAMES,
   mergeAdjacentWherePseudoClasses,
   PSEUDO_CLASSES_REQUIRING_ARGUMENTS,
   processIsSelector,

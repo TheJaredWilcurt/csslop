@@ -141,6 +141,9 @@ function findLastDeclarationIndex (declarations, property) {
  * @return {Array}                The declarations, with the trio rewritten when it is shorter.
  */
 function collapseBorderTrioWithPerEdgeOverrides (declarations, context) {
+  if (declarations.length < 3 || !declarations.some((entry) => entry.property === 'border-width')) {
+    return declarations;
+  }
   const declaredProperties = collectDeclaredProperties(declarations);
   // The `border` shorthand also resets `border-image`, so the trio stays as it
   // is when another rule of the stylesheet relies on that value, or when this
@@ -390,6 +393,9 @@ function measureDeclarations (declarations) {
  * @return {Array}               The declarations, with the edges rewritten when the trio is shorter.
  */
 function splitBorderEdgesIntoTrio (declarations) {
+  if (declarations.length < 4 || !declarations.some((entry) => entry.property === 'border-top')) {
+    return declarations;
+  }
   const declaredProperties = collectDeclaredProperties(declarations);
   // A rule that already states a part of the trio, or the whole border, would
   // gain a second declaration of it rather than a shorter spelling of the edges.

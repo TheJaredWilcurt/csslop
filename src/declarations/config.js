@@ -207,6 +207,11 @@ function getOverridesOf (shorthandName) {
  */
 const leafPropertiesByProperty = new Map();
 
+/** Release property names, including arbitrary custom properties, after each stylesheet. */
+function clearLeafPropertyCache () {
+  leafPropertiesByProperty.clear();
+}
+
 /**
  * Expands a property into the set of leaf longhands it ultimately sets, so that
  * different groupings of the same box, such as `border-width` and
@@ -237,6 +242,7 @@ function expandToLeafProperties (property) {
 
 export {
   BORDER_EDGE_PROPERTIES,
+  clearLeafPropertyCache,
   CSS_WIDE_KEYWORDS,
   EDGE_SHORTHANDS,
   expandToLeafProperties,

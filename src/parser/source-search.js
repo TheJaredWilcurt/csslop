@@ -2,6 +2,8 @@
  * @file Locates the delimiters, groups, and tokens of raw CSS text, ignoring the delimiters that sit inside strings, escapes, or the parentheses and brackets of a group.
  */
 
+import { findTopLevelDelimiterWasm } from './wasm-search.js';
+
 /**
  * The characters that separate the top-level components of a CSS value: the
  * five characters CSS counts as whitespace, and the hash that always begins a
@@ -227,7 +229,15 @@ function getAttentionTable (delimiters) {
 function findTopLevelDelimiter (source, delimiters, startIndex) {
   const attentionTable = getAttentionTable(delimiters);
   let index = startIndex;
+  let tryWasmAt = startIndex + 4096;
   while (index < source.length) {
+    if (index >= tryWasmAt) {
+      const wasmResult = findTopLevelDelimiterWasm(source, delimiters, index);
+      if (wasmResult !== undefined) {
+        return wasmResult;
+      }
+      tryWasmAt = Infinity;
+    }
     const characterCode = source.charCodeAt(index);
     // Most characters are plain ASCII that can neither open a group nor end
     // the search, so they are passed over without building a string
