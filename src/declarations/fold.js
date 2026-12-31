@@ -251,6 +251,32 @@ function expandPositionalComponents (components, longhandCount) {
 }
 
 /**
+ * Reads the value a positional shorthand gives one of its longhands, such as
+ * the `0` that `margin:0` gives `margin-top`. A value holding a `/` or a
+ * `var()` has no fixed per-longhand reading, so it gives none.
+ *
+ * @param  {string}      shorthandName     The CSS shorthand property name.
+ * @param  {string}      value             The shorthand's value, without any `!important` flag.
+ * @param  {string}      longhandProperty  The longhand property name to read.
+ * @return {string|null}                   The value the shorthand gives the longhand, or null when it gives none.
+ */
+function readPositionalLonghandValue (shorthandName, value, longhandProperty) {
+  const longhands = shorthandMap[shorthandName];
+  if (!POSITIONAL_SHORTHAND_NAMES.includes(shorthandName) || !longhands.includes(longhandProperty)) {
+    return null;
+  }
+  if (value.includes('/') || value.toLowerCase().includes('var(')) {
+    return null;
+  }
+  const components = splitTopLevelComponents(value);
+  if (!components.length || components.length > longhands.length) {
+    return null;
+  }
+  const expandedValues = expandPositionalComponents(components, longhands.length);
+  return expandedValues[longhands.indexOf(longhandProperty)];
+}
+
+/**
  * Rebuilds a shorthand from its own value plus the longhands declared after it.
  *
  * @param  {string}      shorthandName  The CSS shorthand property name.
@@ -394,5 +420,6 @@ function foldLonghandOverridesIntoShorthands (declarations, context) {
 
 export {
   foldLonghandOverridesIntoShorthands,
-  POSITIONAL_SHORTHAND_NAMES
+  POSITIONAL_SHORTHAND_NAMES,
+  readPositionalLonghandValue
 };
