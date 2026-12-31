@@ -159,42 +159,67 @@ function replaceCubicBezierWithKeywords (value) {
 const TRANSITION_DEFAULT_KEYWORDS = new Set(['all', 'ease', 'normal']);
 
 /**
- * Matches a time component of a `transition` layer, such as `1s` or `300ms`.
+ * The keywords and values a single `animation` layer takes when they are left
+ * out: the `auto` timeline, the `ease` timing function, the `none` name and
+ * fill mode, the `normal` direction, the `running` play state, and an
+ * iteration count of `1`.
+ *
+ * @type {Set<string>}
+ */
+const ANIMATION_DEFAULT_KEYWORDS = new Set(['1', 'auto', 'ease', 'none', 'normal', 'running']);
+
+/**
+ * Matches a time component of a shorthand layer, such as `1s` or `300ms`.
  *
  * @type {RegExp}
  */
-const TRANSITION_TIME_PATTERN = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:s|ms)$/i;
+const SHORTHAND_TIME_PATTERN = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:s|ms)$/i;
 
 /**
- * Matches a zero time component of a `transition` layer, such as `0s` or `0.0ms`.
+ * Matches a zero time component of a shorthand layer, such as `0s` or `0.0ms`.
  *
  * @type {RegExp}
  */
-const ZERO_TRANSITION_TIME_PATTERN = /^[-+]?(?:0+\.?0*|\.0+)(?:s|ms)$/i;
+const ZERO_SHORTHAND_TIME_PATTERN = /^[-+]?(?:0+\.?0*|\.0+)(?:s|ms)$/i;
 
 /**
- * Removes the components of a `transition` layer that hold the value it
- * defaults to: the `all` property, the `ease` timing function, the `normal`
- * behavior, and a zero time. A zero duration is kept when a delay follows it,
- * since the delay would otherwise be read as the duration. A layer made only
- * of defaults keeps its first component, since an empty layer would not be valid.
+ * Matches a `var()` reference, which may stand for a time or a keyword.
  *
- * @param  {string} layer  One comma-separated `transition` layer.
- * @return {string}        The layer without its default components.
+ * @type {RegExp}
  */
-function removeDefaultTransitionComponents (layer) {
+const VAR_REFERENCE_PATTERN = /var\(/i;
+
+/**
+ * Removes the components of a `transition` or `animation` layer that hold the
+ * value it defaults to: the given default keywords, and a zero time. The
+ * first time is the duration and the second is the delay, so a zero duration
+ * is only removed when the delay after it is removed as well, since a lone
+ * time would otherwise be read as the duration. A layer made only of defaults
+ * keeps its first component, since an empty layer would not be valid. A layer
+ * holding a `var()` is left as written, since the reference may stand for a
+ * time.
+ *
+ * @param  {string}      layer            One comma-separated `transition` or `animation` layer.
+ * @param  {Set<string>} defaultKeywords  The keywords that hold the default value of their component.
+ * @return {string}                       The layer without its default components.
+ */
+function removeDefaultShorthandComponents (layer, defaultKeywords) {
+  if (VAR_REFERENCE_PATTERN.test(layer)) {
+    return layer;
+  }
   const components = splitTopLevelComponents(layer);
-  const timeCount = components.filter((component) => {
-    return TRANSITION_TIME_PATTERN.test(component);
-  }).length;
+  const times = components.filter((component) => {
+    return SHORTHAND_TIME_PATTERN.test(component);
+  });
+  const isDelayKept = times.length > 1 && !ZERO_SHORTHAND_TIME_PATTERN.test(times[1]);
   let timesSeen = 0;
   const nonDefaultComponents = components.filter((component) => {
-    if (!TRANSITION_TIME_PATTERN.test(component)) {
-      return !TRANSITION_DEFAULT_KEYWORDS.has(component.toLowerCase());
+    if (!SHORTHAND_TIME_PATTERN.test(component)) {
+      return !defaultKeywords.has(component.toLowerCase());
     }
     timesSeen++;
-    const isDurationBeforeDelay = timesSeen === 1 && timeCount > 1;
-    return isDurationBeforeDelay || !ZERO_TRANSITION_TIME_PATTERN.test(component);
+    const isDurationBeforeDelay = timesSeen === 1 && isDelayKept;
+    return isDurationBeforeDelay || !ZERO_SHORTHAND_TIME_PATTERN.test(component);
   });
   if (!nonDefaultComponents.length) {
     return components[0];
@@ -214,12 +239,15 @@ function minifyTransitionValue (value) {
   // Remove leading zero-pixel value from transition shorthand
   value = value.replace(/^0px\s*/, '');
   const layers = splitTopLevelCommaList(replaceCubicBezierWithKeywords(value));
-  return layers.map(removeDefaultTransitionComponents).join(',');
+  return layers.map((layer) => {
+    return removeDefaultShorthandComponents(layer, TRANSITION_DEFAULT_KEYWORDS);
+  }).join(',');
 }
 
 /**
  * Minifies an `animation` value by replacing `steps()` functions with the
- * timing keywords they are equivalent to.
+ * timing keywords they are equivalent to, then removing the components each
+ * layer defaults to (animation: spin 0s ease 0s -> animation: spin).
  *
  * @param  {string} value  The `animation` value.
  * @return {string}        The minified value.
@@ -230,7 +258,10 @@ function minifyAnimationValue (value) {
   value = value.replace(/steps\(1,end\)/g, 'step-end');
   // Restore space between step-start/step-end keyword and following token
   // (the parenthesis whitespace stripping removes the space before replacement)
-  return value.replace(/(step-start|step-end)(?=[a-zA-Z0-9#-])/g, '$1 ');
+  const spacedValue = value.replace(/(step-start|step-end)(?=[a-zA-Z0-9#-])/g, '$1 ');
+  return splitTopLevelCommaList(spacedValue).map((layer) => {
+    return removeDefaultShorthandComponents(layer, ANIMATION_DEFAULT_KEYWORDS);
+  }).join(',');
 }
 
 /**

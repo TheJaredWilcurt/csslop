@@ -6,7 +6,8 @@ import { deduplicateDeclarations } from '../../declarations/process.js';
 import { minifyValue } from '../../value/minify.js';
 import {
   canShareSelectorList,
-  expandDecomposableIsSelector
+  expandDecomposableIsSelector,
+  flattenNestingParentIsSelector
 } from '../selectors.js';
 import { isNestedRule } from '../walk.js';
 
@@ -45,7 +46,17 @@ function buildSelectorKey (rule) {
     return '';
   }
   // A decomposable `:is()` selects exactly what its parts select, so it is keyed by them
-  const selectors = rule.selectors.flatMap(expandDecomposableIsSelector);
+  return buildSelectorListKey(rule.selectors.flatMap(expandDecomposableIsSelector));
+}
+
+/**
+ * Builds the key of a list of selectors, which is the same for any order of
+ * the list and any spelling of its selectors.
+ *
+ * @param  {Array<string>} selectors  The selectors to key.
+ * @return {string}                   The normalized, order independent selector key.
+ */
+function buildSelectorListKey (selectors) {
   // Most rules have a single selector, which is already its own sorted list
   if (selectors.length === 1) {
     return normalizeSelector(selectors[0]);
@@ -56,6 +67,49 @@ function buildSelectorKey (rule) {
     })
     .sort()
     .join(',');
+}
+
+/**
+ * Reports whether a rule holds nothing but nested rules, so none of its own
+ * declarations depend on the selectors it is given.
+ *
+ * @param  {object}  rule  The AST rule node.
+ * @return {boolean}       True when every entry of the rule's body is a nested rule.
+ */
+function isNestedOnlyRule (rule) {
+  return (rule.declarations || []).every((entry) => {
+    return isNestedRule(entry);
+  });
+}
+
+/**
+ * Builds the key a rule is merged by. A rule holding only nested rules has
+ * them written relative to `&`, which stands for its selector list as a
+ * nesting parent, so a bare `:is()` selector is keyed by the parts it stands
+ * for. Every other rule is keyed by its selectors.
+ *
+ * @param  {object} rule  The AST rule node.
+ * @return {string}       The key the rule is merged by.
+ */
+function getMergeKey (rule) {
+  if (!rule.selectors || !isNestedOnlyRule(rule)) {
+    return getSelectorKey(rule);
+  }
+  return buildSelectorListKey(rule.selectors.flatMap(flattenNestingParentIsSelector));
+}
+
+/**
+ * Reports whether a rule found under the same merge key as an earlier rule
+ * may merge into it. The earlier rule keeps its selectors, so they must match
+ * the rule's selectors, unless the rule only holds nested rules, which then
+ * read the same against either list.
+ *
+ * @param  {object}  existingRule  The earlier rule that shares the merge key.
+ * @param  {object}  rule          The later rule.
+ * @return {boolean}               True when the rule may merge into the earlier one.
+ */
+function canMergeIntoExistingRule (existingRule, rule) {
+  return getSelectorKey(existingRule) === getSelectorKey(rule) || isNestedOnlyRule(rule);
 }
 
 /**
@@ -339,9 +393,9 @@ function mergeSelectorRulePass (rules, mergeCaches) {
       slots.push(rule);
       continue;
     }
-    const selectorKey = getSelectorKey(rule);
-    const existingPosition = selectorKey ? positionBySelectorKey.get(selectorKey) : undefined;
-    if (existingPosition !== undefined) {
+    const mergeKey = getMergeKey(rule);
+    const existingPosition = mergeKey ? positionBySelectorKey.get(mergeKey) : undefined;
+    if (existingPosition !== undefined && canMergeIntoExistingRule(slots[existingPosition], rule)) {
       const existingRule = slots[existingPosition];
       const mergedPosition = slots.length;
       const placement = chooseMergePlacement(overrideIndex, existingRule, rule, existingPosition, mergedPosition, slots[existingPosition + 1]);
@@ -351,7 +405,7 @@ function mergeSelectorRulePass (rules, mergeCaches) {
         if (placement === MERGE_AT_LATER_RULE) {
           slots[existingPosition] = null;
           emptiedSlotCount++;
-          positionBySelectorKey.set(selectorKey, mergedPosition);
+          positionBySelectorKey.set(mergeKey, mergedPosition);
           slots.push(existingRule);
           overrideIndex.recordRule(existingRule, mergedPosition);
         } else {
@@ -364,7 +418,7 @@ function mergeSelectorRulePass (rules, mergeCaches) {
         continue;
       }
     }
-    positionBySelectorKey.set(selectorKey, slots.length);
+    positionBySelectorKey.set(mergeKey, slots.length);
     overrideIndex.recordRule(rule, slots.length);
     slots.push(rule);
   }

@@ -16,7 +16,6 @@ Run `npm run idem` to test CSS files that fail at idempotency. Isolate the outpu
  */
 
 const knownBad = [
-  'beercss-v4.0.21.css',
   'blue-topaz-obsidian-v6.0.0.css',
   'carbon-v1.107.0.css',
   'chota-v0.9.2.css',
@@ -27,14 +26,11 @@ const knownBad = [
   'hover-buttons-v0.15.0.css',
   'obsidian-colored-sidebar-v2.0.0.css',
   'patternfly-v6.5.2.css',
-  'pico-v2.1.1.css',
   'semantic-v2.5.0.css',
   'shards-v3.0.0.css',
   'stackoverflow-dark-v5.1.2.css',
-  'stacks-v2.8.6.css',
   'tocas-v5.7.0.css',
-  'uswds-v3.13.0.css',
-  'wikipedia-dark-v3.7.9.css'
+  'uswds-v3.13.0.css'
 ];
 
 const onlyThese = [

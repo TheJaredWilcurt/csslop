@@ -20,6 +20,7 @@ import {
   combineLanguageSelectors,
   minifyLanguageSelector
 } from './lang.js';
+import { mergeAdjacentRulesWithIdenticalBodies } from './merge-rule-strings.js';
 import {
   canUnwrapSupports,
   normalizeLayerNames,
@@ -149,7 +150,7 @@ function stringifyChildRules (rules, context) {
   const ruleStrings = (rules || []).map((childRule) => {
     return stringifyRule(childRule, context);
   }).filter(Boolean);
-  return removeRedundantLayerStatementSemicolon(ruleStrings).join('');
+  return removeRedundantLayerStatementSemicolon(mergeAdjacentRulesWithIdenticalBodies(ruleStrings)).join('');
 }
 
 /**

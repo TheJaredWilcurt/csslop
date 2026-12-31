@@ -2,6 +2,9 @@
  * @file Removes the selectors and declarations of multi-selector rules that later rules override in full, since they no longer decide anything.
  */
 
+import { readPositionalLonghandValue } from '../../declarations/fold.js';
+import { splitImportantFlag } from '../../utilities.js';
+
 import {
   expandToOverridableProperties,
   getEntryWrittenLeafProperties,
@@ -495,19 +498,41 @@ function findLastWritingRuleIndex (lastWritingRuleIndex, leafProperties) {
 }
 
 /**
+ * Reports whether an earlier declaration gives a property the same value a
+ * later declaration gives it. The earlier declaration may be a positional
+ * shorthand, such as `margin:0`, which gives `margin-top` the value `0`. Both
+ * must share one importance, since an important write outlives a plain one.
+ *
+ * @param  {object}  earlierEntry  The earlier declaration, which writes the property or a shorthand of it.
+ * @param  {object}  declaration   The later declaration to compare against.
+ * @return {boolean}               True when both declarations give the property the same value and importance.
+ */
+function givesSameValue (earlierEntry, declaration) {
+  if (earlierEntry.property === declaration.property) {
+    return earlierEntry.value === declaration.value;
+  }
+  if (isImportantDeclaration(earlierEntry) !== isImportantDeclaration(declaration)) {
+    return false;
+  }
+  const earlierValue = splitImportantFlag(earlierEntry.value).statedValue;
+  const longhandValue = readPositionalLonghandValue(earlierEntry.property, earlierValue, declaration.property);
+  return longhandValue !== null && longhandValue === splitImportantFlag(declaration.value).statedValue;
+}
+
+/**
  * Reports whether the final declaration of a rule that writes any of the given
- * leaf properties is the same declaration.
+ * leaf properties gives the property the same value as the declaration.
  *
  * @param  {object}  rule                The earlier declarations-only rule.
  * @param  {object}  declaration         The declaration to compare against.
  * @param  {Set}     declaredProperties  The leaf properties the declaration writes to.
- * @return {boolean}                     True when the rule's final write of those properties is the same declaration.
+ * @return {boolean}                     True when the rule's final write of those properties gives the same value.
  */
 function endsWithSameWrite (rule, declaration, declaredProperties) {
   for (let index = rule.declarations.length - 1; index >= 0; index--) {
     const entry = rule.declarations[index];
     if (writesOverridableProperty(entry, declaredProperties)) {
-      return entry.property === declaration.property && entry.value === declaration.value;
+      return givesSameValue(entry, declaration);
     }
   }
   return false;
