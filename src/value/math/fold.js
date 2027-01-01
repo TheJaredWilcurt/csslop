@@ -242,9 +242,10 @@ function chooseResolvedPercentage (simplified, compactInner, match) {
  *
  * @param  {string} match         The whole `calc()` as it was written.
  * @param  {string} compactInner  The contents of the `calc()`, with its whitespace collapsed.
+ * @param  {string} property      The CSS property the `calc()` is declared on.
  * @return {string}               The shortest way of writing what the calculation states.
  */
-function resolveCalcExpression (match, compactInner) {
+function resolveCalcExpression (match, compactInner, property = '') {
   const multipliedPercentage = resolvePercentageMultiplication(compactInner);
   if (multipliedPercentage) {
     return multipliedPercentage;
@@ -260,7 +261,7 @@ function resolveCalcExpression (match, compactInner) {
     return folded;
   }
 
-  const simplified = simplifyCalc(match);
+  const simplified = simplifyCalc(match, property);
   if (simplified === null) {
     return match;
   }
@@ -271,10 +272,11 @@ function resolveCalcExpression (match, compactInner) {
 /**
  * Simplifies a standalone calc() value by resolving its arithmetic, flattening nested calc expressions, converting absolute length units to pixels, and folding constant terms.
  *
- * @param  {string} value  The CSS value string, already known to be a single `calc()`.
- * @return {string}        The simplified value, or the original value if simplification is not applicable.
+ * @param  {string} value     The CSS value string, already known to be a single `calc()`.
+ * @param  {string} property  The CSS property the `calc()` is declared on.
+ * @return {string}           The simplified value, or the original value if simplification is not applicable.
  */
-function foldStandaloneCalc (value) {
+function foldStandaloneCalc (value, property = '') {
   let inner = value.slice(5, -1).trim();
 
   // Collapse whitespace and check for percent-times-number expressions
@@ -286,7 +288,7 @@ function foldStandaloneCalc (value) {
   // Resolve the calculation as it was written, which is the only reading of it
   // that keeps the grouping its parentheses state. Everything below reads a
   // flattened copy of the expression, where that grouping is already gone.
-  const resolved = simplifyCalc(value);
+  const resolved = simplifyCalc(value, property);
   if (resolved !== null) {
     return chooseResolvedCalculation(resolved, compactCalculation(inner));
   }

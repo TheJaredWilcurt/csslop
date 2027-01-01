@@ -3,6 +3,7 @@
  */
 
 import {
+  AXIS_EXTREMUM_PAIRS,
   createUnitTotals,
   readSingleQuantity,
   UNITLESS
@@ -78,6 +79,41 @@ function evaluateCalculation (argumentList) {
 }
 
 /**
+ * Resolves a `min()` or `max()` of two equal amounts of the two axes of a
+ * pair, such as `min(2vw, 2vh)`, into the extreme unit of that pair. Which
+ * axis is the smaller depends on the sign of the amount, so a negative amount
+ * turns a minimum into the larger axis, as `min(-1vw, -1vh)` is `-1vmax`.
+ *
+ * @param  {Array}    argumentList  The arguments the function was called with.
+ * @param  {boolean}  isMinimum     Whether the function is a `min()`, rather than a `max()`.
+ * @return {Map|null}               The unit totals of the extreme, or null when the arguments are not a pair of equal amounts.
+ */
+function resolveAxisExtremum (argumentList, isMinimum) {
+  if (argumentList.length !== 2 || argumentList.some((argument) => {
+    return !argument.value;
+  })) {
+    return null;
+  }
+  const [first, second] = argumentList.map((argument) => {
+    return readSingleQuantity(argument.value);
+  });
+  if (!first || !second || first.number !== second.number) {
+    return null;
+  }
+  const pair = AXIS_EXTREMUM_PAIRS.find((candidate) => {
+    return candidate.axes.includes(first.unit) && candidate.axes.includes(second.unit) && first.unit !== second.unit;
+  });
+  if (!pair) {
+    return null;
+  }
+  if (first.number === 0) {
+    return createUnitTotals(0, UNITLESS);
+  }
+  const picksSmallerAxis = isMinimum === (first.number > 0);
+  return createUnitTotals(first.number, picksSmallerAxis ? pair.minimum : pair.maximum);
+}
+
+/**
  * Resolves `min()`, which states the smallest of the values it compares.
  *
  * @param  {Array}    argumentList  The arguments the function was called with.
@@ -86,7 +122,7 @@ function evaluateCalculation (argumentList) {
 function evaluateMinimum (argumentList) {
   const comparable = readComparableArguments(argumentList);
   if (!comparable) {
-    return null;
+    return resolveAxisExtremum(argumentList, true);
   }
   const winningIndex = comparable.numbers.indexOf(Math.min(...comparable.numbers));
   return argumentList[winningIndex].value;
@@ -101,7 +137,7 @@ function evaluateMinimum (argumentList) {
 function evaluateMaximum (argumentList) {
   const comparable = readComparableArguments(argumentList);
   if (!comparable) {
-    return null;
+    return resolveAxisExtremum(argumentList, false);
   }
   const winningIndex = comparable.numbers.indexOf(Math.max(...comparable.numbers));
   return argumentList[winningIndex].value;
