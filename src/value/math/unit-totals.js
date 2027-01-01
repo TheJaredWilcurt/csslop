@@ -22,6 +22,21 @@ const UNITLESS = '';
 const PERCENTAGE = '%';
 
 /**
+ * The pairs of axes whose smaller and larger sides are named by a single unit.
+ * `vmin` is the smaller of `vw` and `vh`, and `cqmin` the smaller of `cqi` and
+ * `cqb`, so two equal amounts of one axis pair can be written as a single
+ * extreme, and the extreme written back as the pair. Physical container units
+ * (`cqw`, `cqh`) are left out, since they swap axes with the writing mode and
+ * so do not always match the logical `cqmin` and `cqmax`.
+ *
+ * @type {Array<{axes: Array<string>, minimum: string, maximum: string}>}
+ */
+const AXIS_EXTREMUM_PAIRS = [
+  { axes: ['vw', 'vh'], minimum: 'vmin', maximum: 'vmax' },
+  { axes: ['cqi', 'cqb'], minimum: 'cqmin', maximum: 'cqmax' }
+];
+
+/**
  * Creates the totals of a value that states a single quantity, holding the
  * number it is written from under the unit it is written with. An absolute
  * length is held as the pixels it measures, since every length stating the
@@ -184,6 +199,7 @@ function divideUnitTotals (left, right) {
 
 export {
   addUnitTotals,
+  AXIS_EXTREMUM_PAIRS,
   createUnitTotals,
   divideUnitTotals,
   multiplyUnitTotals,

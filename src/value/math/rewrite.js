@@ -220,8 +220,31 @@ function convertReciprocalMultiplicationToDivision (expression) {
   });
 }
 
+/**
+ * Matches a length written in `rem` that begins a token of its own, capturing
+ * the number written before the unit. The lookbehind keeps the match from
+ * starting partway through an identifier or a dotted name, so only a number
+ * standing alone is matched.
+ *
+ * @type {RegExp}
+ */
+const REM_LENGTH = /(?<![\w.])(\d*\.?\d+)rem\b/gi;
+
+/**
+ * Restates every `rem` length in the contents of a math function as `em`.
+ * The two measure the same thing wherever the font size of the element and
+ * the root element match, which is the case for the values this is applied to.
+ *
+ * @param  {string} expression  The contents of a math function.
+ * @return {string}             The expression with every `rem` length written in `em`.
+ */
+function convertRemUnitsToEm (expression) {
+  return expression.replace(REM_LENGTH, '$1em');
+}
+
 export {
   convertReciprocalMultiplicationToDivision,
+  convertRemUnitsToEm,
   rewriteMathFunctionContents,
   shortenDecimalNumbers
 };

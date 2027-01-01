@@ -4,7 +4,10 @@
 
 import { formatResolvedNumber } from '../shared.js';
 
-import { PERCENTAGE } from './unit-totals.js';
+import {
+  AXIS_EXTREMUM_PAIRS,
+  PERCENTAGE
+} from './unit-totals.js';
 
 /**
  * The smallest total a term is written with. A term totalling less than this
@@ -84,6 +87,32 @@ function mergeUnitsOfSameKind (totals) {
     merged.set(mergedUnit, (merged.get(mergedUnit) || 0) + mergedTotal);
   }
   return merged;
+}
+
+/**
+ * Restates every equal amount of a `min` and `max` extreme of an axis pair as
+ * the two axes it is the extreme of, so `calc(1vmin + 1vmax)` becomes
+ * `calc(1vw + 1vh)`. Two amounts of the same size sum to the same as the two
+ * axes do whichever of them is the smaller, and the axes are shorter to write.
+ * Unequal amounts cannot be restated this way, so they are left as written.
+ *
+ * @param  {Map} totals  The unit totals the calculation resolved to.
+ * @return {Map}         The totals, with each equal pair of extremes restated as its axes.
+ */
+function restateAxisExtremumSums (totals) {
+  const restated = new Map(totals);
+  for (const pair of AXIS_EXTREMUM_PAIRS) {
+    const coefficient = restated.get(pair.minimum);
+    if (coefficient === undefined || coefficient !== restated.get(pair.maximum)) {
+      continue;
+    }
+    restated.delete(pair.minimum);
+    restated.delete(pair.maximum);
+    for (const axis of pair.axes) {
+      restated.set(axis, (restated.get(axis) || 0) + coefficient);
+    }
+  }
+  return restated;
 }
 
 /**
@@ -191,7 +220,7 @@ function formatUnitTotals (totals) {
   ) {
     return formatResolvedNumber(writtenQuantity.number) + writtenQuantity.unit;
   }
-  const mergedTotals = mergeUnitsOfSameKind(totals);
+  const mergedTotals = mergeUnitsOfSameKind(restateAxisExtremumSums(totals));
   const hasUnrepresentableReciprocalUnit = [...mergedTotals.keys()].some((unit) => {
     return unit.startsWith('reciprocal:');
   });

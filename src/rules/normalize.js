@@ -11,6 +11,7 @@ import {
   isWhitespaceCharacterCode,
   resolveUnicodeEscape
 } from '../utilities.js';
+import { normalizeMediaQueryMathFunctions } from '../value/math/index.js';
 import { shortenNumericText } from '../value/numbers.js';
 
 import { minifyAttributeSelectors } from './attribute-selectors.js';
@@ -284,6 +285,8 @@ function clearNormalizedMediaCache () {
 function computeNormalizedMedia (media) {
   // Collapse whitespace, strip spaces around punctuation, and remove the redundant "all and" prefix
   media = media.replace(/\s+/g, ' ').replace(/\s*([:,])\s*/g, '$1').replace(/\s*([=<>])\s*/g, '$1').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\b(?:all and )/gi, '');
+  // Simplify the math functions first, so the lengths they resolve to are converted to range syntax below
+  media = normalizeMediaQueryMathFunctions(media);
   // Convert min-width/max-width to range syntax (e.g. min-width:768px → width>=768px)
   media = media.replace(/min-width:(\d+[a-z%]*)/gi, 'width>=$1').replace(/max-width:(\d+[a-z%]*)/gi, 'width<=$1');
   media = media.replace(/min-height:(\d+[a-z%]*)/gi, 'height>=$1').replace(/max-height:(\d+[a-z%]*)/gi, 'height<=$1');

@@ -6,12 +6,14 @@ import { resolveCustomPropertyValues } from '../rules/custom-properties.js';
 import { resolveGeneratedContentInitialKeywords } from '../rules/generated-content.js';
 import { normalizeRuleSelectors } from '../rules/normalize.js';
 import { resolvePositionTryReferences } from '../rules/position-try.js';
+import { resolveRootRelativeMathUnits } from '../rules/root-relative-math.js';
 import { rewriteStyleDeclarationLists } from '../rules/walk.js';
 
 /**
  * Normalizes a stylesheet: every nested style rule that has an exact flat form
  * is written flat, so the optimization passes only nest what pays off, every
- * selector is written the canonical way, every `content: initial` of a
+ * selector is written the canonical way, every `rem` length inside a math
+ * function of a `:root` declaration is written as `em`, every `content: initial` of a
  * `::before` or `::after` rule is written as the `none` it computes to, every
  * `@position-try` reference a built-in keyword can stand in for is replaced by
  * it, and every custom property holds the token stream it resolves to.
@@ -23,6 +25,7 @@ import { rewriteStyleDeclarationLists } from '../rules/walk.js';
 function normalizeStylesheet (rules, context) {
   let flatRules = rules;
   normalizeRuleSelectors(flatRules);
+  resolveRootRelativeMathUnits(flatRules);
   resolveGeneratedContentInitialKeywords(flatRules);
   const resolvedRules = resolvePositionTryReferences(flatRules);
   return rewriteStyleDeclarationLists(resolvedRules, (entries) => {

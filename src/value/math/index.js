@@ -8,6 +8,10 @@ import {
   roundCompactNumber
 } from '../shared.js';
 
+import {
+  restructureClampFunctions,
+  restructureExtremumFunctions
+} from './comparisons.js';
 import { simplifyCalc } from './evaluate.js';
 import {
   foldStandaloneCalc,
@@ -16,6 +20,7 @@ import {
 import { MATH_FUNCTION_NAMES } from './functions.js';
 import { clampResolvedValueToPropertyRange } from './property-ranges.js';
 import {
+  convertRemUnitsToEm,
   convertReciprocalMultiplicationToDivision,
   rewriteMathFunctionContents,
   shortenDecimalNumbers
@@ -112,6 +117,19 @@ const RESOLVABLE_MATH_FUNCTION = new RegExp(
 );
 
 /**
+ * Matches any math function whose arguments hold no further parentheses, so
+ * that the whole of the function is matched, `calc()` included.
+ *
+ * @type {RegExp}
+ */
+const MATH_FUNCTION_CALL = new RegExp(
+  '\\b(?:' +
+  [...MATH_FUNCTION_NAMES].join('|') +
+  ')\\([^()]+\\)',
+  'gi'
+);
+
+/**
  * Runs one pass of the math simplifications over a value: the rewrites that
  * state a calculation more compactly, and the resolutions that replace a math
  * function with the value it works out to.
@@ -137,20 +155,26 @@ function simplifyMathFunctionsOnce (value, property) {
     return 'calc(' + inner + ')';
   }));
 
+  // Restructure min() and max() before they resolve, so nested calls are still visible
+  result = restructureExtremumFunctions(result);
+
   // Resolve every math function that compares or rounds its arguments
   result = result.replace(RESOLVABLE_MATH_FUNCTION, keepSeparatorAfterDissolvedFunction((match) => {
-    const simplified = simplifyCalc(match);
+    const simplified = simplifyCalc(match, property);
     if (simplified === null) {
       return match;
     }
     return clampResolvedValueToPropertyRange(simplified, property);
   }));
 
+  // Restructure clamp() once the functions inside it have resolved
+  result = restructureClampFunctions(result);
+
   // Simplify calc() expressions using constant folding and expression resolution
   result = result.replace(/calc\(([^()]+)\)/gi, keepSeparatorAfterDissolvedFunction((match, inner) => {
     // Collapse whitespace inside calc expression
     const compactInner = inner.replace(/\s+/g, ' ').trim();
-    const resolved = resolveCalcExpression(match, compactInner);
+    const resolved = resolveCalcExpression(match, compactInner, property);
     return clampResolvedValueToPropertyRange(resolved, property);
   }));
 
@@ -212,10 +236,39 @@ function simplifyStandaloneCalc (value, property = '') {
   if (!/^calc\(/i.test(value) || !value.endsWith(')')) {
     return value;
   }
-  return clampResolvedValueToPropertyRange(foldStandaloneCalc(value), property);
+  return clampResolvedValueToPropertyRange(foldStandaloneCalc(value, property), property);
+}
+
+/**
+ * Restates every `rem` length inside the math functions of a value as `em`,
+ * for a value whose `em` and `rem` lengths measure the same font size, such as
+ * a media query or the declarations of the root element.
+ *
+ * @param  {string} value  The CSS value string that may contain math functions.
+ * @return {string}        The value with the `rem` lengths of its math functions written in `em`.
+ */
+function restateRemAsEmInMathFunctions (value) {
+  return rewriteMathFunctionContents(convertRemUnitsToEm, value);
+}
+
+/**
+ * Simplifies the math functions of a `@media` query, whose `em` and `rem`
+ * lengths both measure the initial font size, so a `rem` inside a math function
+ * is restated as `em` first. Only the math functions are simplified, leaving
+ * the rest of the query as it is.
+ *
+ * @param  {string} media  The `@media` query string, with its whitespace already collapsed.
+ * @return {string}        The query with its math functions simplified.
+ */
+function normalizeMediaQueryMathFunctions (media) {
+  return restateRemAsEmInMathFunctions(media).replace(MATH_FUNCTION_CALL, (mathFunction) => {
+    return normalizeMathFunctions(mathFunction, '');
+  });
 }
 
 export {
   normalizeMathFunctions,
+  normalizeMediaQueryMathFunctions,
+  restateRemAsEmInMathFunctions,
   simplifyStandaloneCalc
 };
