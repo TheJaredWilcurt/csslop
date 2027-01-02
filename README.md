@@ -275,6 +275,59 @@ Or you can just try it out in the browser:
 * [TheJaredWilcurt.com/CSSLOP](https://thejaredwilcurt.com/csslop)
 
 
+### WebAssembly build
+
+`npm run build` (or just `npm run build:lib`) also builds the library into `/dist`, with parts of it compiled to WebAssembly:
+
+* `dist/csslop.js` - ES module
+* `dist/csslop.cjs` - CommonJS
+* `dist/csslop-strings.wasm`, `dist/csslop-heap.wasm` - The compiled modules, for inspection (they are also embedded in both bundles, so nothing is ever fetched or read from disk)
+* `dist/wasm-kernels.json` - Which functions were compiled into which module, and which were kept as JavaScript and why
+
+```js
+import {
+  getWasmStatus,
+  minifyCSS,
+  setWasmEnabled,
+  wasmReady
+} from '@thejaredwilcurt/csslop/dist/csslop.js';
+
+setWasmEnabled(true);  // Or false, or an array of kernel ids to only enable some, or null for each module's default
+await wasmReady;       // Only needed where WebAssembly has to compile asynchronously
+console.log(getWasmStatus());
+console.log(minifyCSS('body { color: #FF0000FF; }'));
+```
+
+How it works:
+
+* The source in `/src` stays plain JavaScript, and is the only source of truth. `scripts/wasm/compiler.js` reads the functions listed in `scripts/wasm/kernels.js` straight out of `/src` (using `acorn`), along with everything they call, and compiles them to WebAssembly (using `binaryen`).
+* It only compiles a strict subset of JavaScript (numbers, booleans, strings, character access, reads of the heap arena, arithmetic, branches, loops, and calls between such functions), typed from the existing JSDoc comments. Numbers stay `f64`, so the results match JavaScript exactly, including `NaN` and reads past the end of a string. Anything it cannot translate exactly is refused, and that function stays JavaScript.
+* There are two modules:
+  * **strings** - The pure character scanning functions of the tokenizer and source search. Strings are copied into the module's memory with `TextEncoder.encodeInto`, only when they are pure ASCII, so each byte is exactly one UTF-16 code unit. Any other string goes to the JavaScript version.
+  * **heap** - Queries over the optimizer's flat numeric tables. Those tables live in a growable arena (`src/rules/optimize/heap.js`), addressed by offsets rather than held as objects, and the built library places the arena in this module's memory, so JavaScript builds the tables and WebAssembly reads them without copying anything.
+* Both only use baseline WebAssembly, plus the non-trapping float-to-int conversion every engine has shipped.
+* A Vite plugin (`scripts/wasm/vite-plugin.js`) renames each compiled function's JavaScript version and puts a live binding under its original name, which `scripts/wasm/runtime.js` points at the WebAssembly or JavaScript version. Wherever WebAssembly or `TextEncoder` is missing, or compiling fails, everything stays JavaScript.
+
+The optimizer's data was also reworked so more of it is numbers rather than objects and strings, which made the plain JavaScript about 5-7% faster (CPU time, over 200 real-world stylesheets, with byte-identical output):
+
+* Specificity is one packed number (`ids * 2^34 + classes * 2^17 + types`) instead of an `[ids, classes, types]` array, so comparing two is a subtraction. A selector counting more than 131,071 classes or types in one specificity cannot be held exactly, so such a stylesheet is returned as written rather than reordered on a guess.
+* Leaf properties get per-stylesheet integer ids (`all` is always 0), and the sets of them a declaration or rule writes are sorted `Int32Array`s instead of `Set`s of names.
+* The override index keeps its entries, and each rule's write profile, in flat tables in the heap arena, instead of maps of arrays of objects.
+* Declaration signatures are built from pairs of interned ids instead of `JSON.stringify`.
+
+Other data changes were tried and measured slower than the strings they replaced, so they were left out: integer keys for selector lists, integer sequences for the content identifiers, integer ids for nesting-parent prefixes, and reusing rule strings by content when comparing optimized forms.
+
+**The WebAssembly modules are off by default, because neither is faster.** V8 already runs these loops near native speed:
+
+* **strings** - Nearly every call scans only a few characters, so copying the string in and crossing into WebAssembly costs more than it saves. Each kernel measured at 0.1x to 1.0x the speed of its JavaScript, on the 1.4 million calls made while minifying 60 real-world stylesheets, and the whole run about 0.5-5% slower.
+* **heap** - Nothing is copied, so it runs at the speed of its JavaScript (within a percent or two either way), but the query it replaces takes well under 10ms of the whole run.
+
+Most of the time still goes to walking the rules as objects and strings, which stays in JavaScript. Flip `enabledByDefault` in `scripts/wasm/kernels.js` if that changes.
+
+* `npm run test:dist` - Checks every kernel against its JavaScript over randomized input (strings, and override tables built in WebAssembly memory), then runs the full test suite against both bundles with every kernel running as WebAssembly
+* `npm run bench:wasm` - Minifies the real-world stylesheets with the kernels off, each module on by itself, and every kernel on, checks the outputs are identical, and compares the CPU time
+
+
 ## License
 
 This repo intentionally does not have a license. AI generated code is a huge legal gray area and will continue to be until actual lawsuits go before judges. All licenses require that the person offering the code under that license is the copyright owner, and therefore legally able to license the work however they chose. The US copyright office has stated that content generated by AI cannot be copyrighted. A final work must be a human creation to be copyrighted. There is a lot of nuance around how much creative work a human must contribute to the outcome before it can become worthy of copyright. However, regardless of that nuance, in the case of this repo (*and all vibe coded projects*), the code cannot be licensed, because it cannot be copyrighted. Simply giving a prompt, or series of prompts, and accepting the output without re-writing it in your own words, is absolutely not copyrightable. Anyone telling you otherwise is wrong (or purposefully lying to you to sell you something).

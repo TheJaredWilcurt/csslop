@@ -17,6 +17,7 @@ import {
   isImportantDeclaration,
   isPropertyDeclaration
 } from './declaration-writes.js';
+import { createPairInterner } from './integer-ids.js';
 import { createOverrideIndex } from './override-index.js';
 import {
   canMoveDeclarationsAheadOfNestedRules,
@@ -132,7 +133,7 @@ function clearSelectorKeyCache () {
   selectorKeyBySelectors = new WeakMap();
   signatureByDeclarations = new WeakMap();
   signaturePartByDeclaration = new WeakMap();
-  signaturePartIdentifiersByPart = new Map();
+  internSignaturePart = createPairInterner();
   signatureIdentifiersBySignature = new Map();
   combinableSelectorsBySelectors = new WeakMap();
 }
@@ -191,20 +192,21 @@ let combinableSelectorsBySelectors = new WeakMap();
  * The part each declaration adds to a declaration signature, by declaration,
  * for the current stylesheet. Declarations are never changed in place, and
  * the same declaration is handed from list to list as rules merge, so its
- * value is only minified and encoded once. Each part is held as the number
- * its text was given, which keeps the signature of a whole list short.
+ * value is only minified and encoded once. Each part is held as a number,
+ * which keeps the signature of a whole list short.
  *
  * @type {WeakMap<object, number>}
  */
 let signaturePartByDeclaration = new WeakMap();
 
 /**
- * The number given to each signature part text seen during the current
- * stylesheet.
+ * Gives each property and its minified value and importance, as a pair, the
+ * number of the signature part it adds, for the current stylesheet, without
+ * writing the pair out as a string.
  *
- * @type {Map<string, number>}
+ * @type {function(string, string): number}
  */
-let signaturePartIdentifiersByPart = new Map();
+let internSignaturePart = createPairInterner();
 
 /**
  * Placement for a merged rule whose combined declarations belong where the
@@ -465,12 +467,7 @@ function getDeclarationSignaturePart (declaration) {
   if (signaturePart === undefined) {
     const minifiedValue = minifyValue(declaration);
     const importance = isImportantDeclaration(declaration) ? '!important' : '';
-    const signaturePartText = JSON.stringify([declaration.property, minifiedValue + importance]);
-    signaturePart = signaturePartIdentifiersByPart.get(signaturePartText);
-    if (signaturePart === undefined) {
-      signaturePart = signaturePartIdentifiersByPart.size;
-      signaturePartIdentifiersByPart.set(signaturePartText, signaturePart);
-    }
+    signaturePart = internSignaturePart(declaration.property, minifiedValue + importance);
     signaturePartByDeclaration.set(declaration, signaturePart);
   }
   return signaturePart;
@@ -656,7 +653,7 @@ function findIdenticalRuleToMergeInto (slots, writeIndex, signatureIndex, laterS
   }
   const nearestSlot = signatureSlots[nearestPosition];
   const nearestRule = slots[nearestSlot];
-  if (!writeIndex.getWrittenProperties(nearestRule).size) {
+  if (!writeIndex.getWrittenProperties(nearestRule).length) {
     return findFirstMergeableNonWritingRule(slots, writeIndex, signatureSlots, laterSlot);
   }
   // Rules sharing a signature write the same properties, so the nearest one

@@ -2,83 +2,150 @@
  * @file Indexes which properties each rule writes to and how strongly, so a merge can ask whether moving declarations past later rules would change the cascade.
  */
 
-import { isCustomProperty } from '../../utilities.js';
-
-import { expandToOverridableProperties } from './declaration-writes.js';
+import {
+  ALL_LEAF_ID,
+  expandToOverridableProperties,
+  isCustomLeafProperty
+} from './declaration-writes.js';
+import {
+  allocateWords,
+  heap
+} from './heap.js';
+import {
+  addAnyEntry,
+  addLeafEntry,
+  beginOverrideTable,
+  blocksRelocationInTable,
+  isCurrentEpoch
+} from './override-table.js';
 import {
   addSpecificity,
-  compareSpecificity,
   getRuleSpecificityRange,
-  maximumRuleSpecificity
+  maximumRuleSpecificity,
+  ZERO_SPECIFICITY
 } from './specificity.js';
 
 /**
- * The property that rewrites every other standard property, and so conflicts
- * with any declaration it is ordered against.
- *
- * @type {string}
- */
-const RESET_ALL_PROPERTY = 'all';
-
-/**
- * Index key standing for "declares anything at all", used to order a rule that
- * sets `all` against every other declaration.
- *
- * @type {symbol}
- */
-const ANY_PROPERTY = Symbol('any property');
-
-/**
  * @typedef  {object}  RuleWriteProfile
- * @property {Map}     specificityByProperty   The strongest specificity each leaf property is written with.
- * @property {Array}   weakestSpecificity      The weakest specificity the rule's declarations are applied with.
- * @property {Array}   strongestSpecificity    The strongest specificity anything in the rule is written with.
+ * @property {number}  leafIds                 The word index, in the heap arena, of the ids of the leaf properties the rule writes, each once.
+ * @property {number}  leafCount               How many leaf properties the rule writes.
+ * @property {number}  specificities           The double index, in the heap arena, of the strongest specificity each of those leaf properties is written with, in the same order.
+ * @property {number}  weakestSpecificity      The weakest specificity the rule's declarations are applied with.
+ * @property {number}  strongestSpecificity    The strongest specificity anything in the rule is written with.
  * @property {boolean} writesStandardProperty  Whether the rule writes any property other than a custom property.
+ * @property {boolean} writesAll               Whether the rule writes `all`.
  */
 
 /**
- * Notes in a profile that a leaf property is written with a specificity,
- * keeping only the strongest specificity seen for it.
- *
- * @param {RuleWriteProfile} profile      The profile to extend.
- * @param {string}           property     The leaf property name.
- * @param {Array}            specificity  The specificity the property is written with.
+ * A profile is gathered in these scratch arrays, indexed by leaf id, before it
+ * is packed into arrays of its own, so gathering it allocates nothing per
+ * declaration. A leaf id is part of the profile being gathered when its stamp
+ * is the current one.
  */
-function addWrittenProperty (profile, property, specificity) {
-  const strongestSoFar = profile.specificityByProperty.get(property);
-  if (!strongestSoFar || compareSpecificity(specificity, strongestSoFar) > 0) {
-    profile.specificityByProperty.set(property, specificity);
+let gatheredStamps = new Int32Array(256);
+let gatheredSpecificities = new Float64Array(256);
+let gatheringStamp = 0;
+const gatheredIds = [];
+
+/**
+ * Starts gathering a new profile. Gathering does not nest.
+ */
+function startGathering () {
+  gatheringStamp++;
+  // A stamp that would wrap around starts the stamps over
+  if (gatheringStamp === 0x3FFFFFFF) {
+    gatheredStamps.fill(0);
+    gatheringStamp = 1;
   }
-  if (compareSpecificity(specificity, profile.strongestSpecificity) > 0) {
-    profile.strongestSpecificity = specificity;
-  }
-  profile.writesStandardProperty = profile.writesStandardProperty || !isCustomProperty(property);
+  gatheredIds.length = 0;
 }
 
 /**
- * Adds every leaf property a rule's declarations write to into a profile,
- * descending into nested rules, whose declarations only ever match through the
- * parent and so carry the specificity of both selectors.
+ * Notes in the profile being gathered that a leaf property is written with a
+ * specificity, keeping only the strongest specificity seen for it.
  *
- * @param {RuleWriteProfile} profile      The profile to extend.
- * @param {object}           rule         The AST rule node to read declarations from.
- * @param {Array}            specificity  The specificity the rule's own declarations apply with.
+ * @param {number} leafId       The leaf property's id.
+ * @param {number} specificity  The specificity the property is written with.
  */
-function addWrittenProperties (profile, rule, specificity) {
+function gatherWrite (leafId, specificity) {
+  if (leafId >= gatheredStamps.length) {
+    const length = Math.max(leafId + 1, gatheredStamps.length * 2);
+    const grownStamps = new Int32Array(length);
+    grownStamps.set(gatheredStamps);
+    gatheredStamps = grownStamps;
+    const grownSpecificities = new Float64Array(length);
+    grownSpecificities.set(gatheredSpecificities);
+    gatheredSpecificities = grownSpecificities;
+  }
+  if (gatheredStamps[leafId] !== gatheringStamp) {
+    gatheredStamps[leafId] = gatheringStamp;
+    gatheredSpecificities[leafId] = specificity;
+    gatheredIds.push(leafId);
+  } else if (specificity > gatheredSpecificities[leafId]) {
+    gatheredSpecificities[leafId] = specificity;
+  }
+}
+
+/**
+ * Adds every leaf property a rule's declarations write to into the profile
+ * being gathered, descending into nested rules, whose declarations only ever
+ * match through the parent and so carry the specificity of both selectors.
+ *
+ * @param {object} rule         The AST rule node to read declarations from.
+ * @param {number} specificity  The specificity the rule's own declarations apply with.
+ */
+function gatherWrittenProperties (rule, specificity) {
   for (const declaration of rule.declarations || []) {
     if (declaration.type === 'rule') {
       const nestedSpecificity = addSpecificity(specificity, maximumRuleSpecificity(declaration.selectors));
-      addWrittenProperties(profile, declaration, nestedSpecificity);
+      gatherWrittenProperties(declaration, nestedSpecificity);
     } else if (declaration.type === 'declaration' && declaration.property) {
-      for (const leafProperty of expandToOverridableProperties(declaration.property)) {
-        addWrittenProperty(profile, leafProperty, specificity);
+      const leafIds = expandToOverridableProperties(declaration.property);
+      for (let index = 0; index < leafIds.length; index++) {
+        gatherWrite(leafIds[index], specificity);
       }
     }
   }
   // A grouping block such as `@media` holds rules of its own, each applied with its own specificity
   for (const childRule of rule.rules || []) {
-    addWrittenProperties(profile, childRule, maximumRuleSpecificity(childRule.selectors));
+    gatherWrittenProperties(childRule, maximumRuleSpecificity(childRule.selectors));
   }
+}
+
+/**
+ * Packs the gathered writes into a profile.
+ *
+ * @param  {number}           weakestSpecificity  The weakest specificity the rule's declarations are applied with.
+ * @return {RuleWriteProfile}                     The profile.
+ */
+function finishGathering (weakestSpecificity) {
+  const leafCount = gatheredIds.length;
+  // The leaf ids, then their specificities, are kept in the arena, where the
+  // override tables read them
+  const leafIds = allocateWords(leafCount);
+  const specificities = allocateWords(leafCount * 2) / 2;
+  const { float64, int32 } = heap;
+  let strongestSpecificity = ZERO_SPECIFICITY;
+  let writesStandardProperty = false;
+  for (let index = 0; index < leafCount; index++) {
+    const leafId = gatheredIds[index];
+    const specificity = gatheredSpecificities[leafId];
+    int32[leafIds + index] = leafId;
+    float64[specificities + index] = specificity;
+    if (specificity > strongestSpecificity) {
+      strongestSpecificity = specificity;
+    }
+    writesStandardProperty = writesStandardProperty || !isCustomLeafProperty(leafId);
+  }
+  return {
+    leafIds,
+    leafCount,
+    specificities,
+    weakestSpecificity,
+    strongestSpecificity,
+    writesStandardProperty,
+    writesAll: leafCount > 0 && gatheredStamps[ALL_LEAF_ID] === gatheringStamp
+  };
 }
 
 /**
@@ -91,14 +158,9 @@ function addWrittenProperties (profile, rule, specificity) {
  */
 function buildRuleWriteProfile (rule) {
   const selectorRange = getRuleSpecificityRange(rule.selectors);
-  const profile = {
-    specificityByProperty: new Map(),
-    weakestSpecificity: selectorRange.weakest,
-    strongestSpecificity: [0, 0, 0],
-    writesStandardProperty: false
-  };
-  addWrittenProperties(profile, rule, selectorRange.strongest);
-  return profile;
+  startGathering();
+  gatherWrittenProperties(rule, selectorRange.strongest);
+  return finishGathering(selectorRange.weakest);
 }
 
 /**
@@ -157,33 +219,24 @@ function getSharedWriteProfile (rule) {
 }
 
 /**
- * Copies a write profile, so the copy can absorb further writes without
- * changing a profile shared with other rules.
+ * Builds the profile of a rule that absorbed another rule's declarations, as
+ * a new profile, since the grown rule's own profile may be shared with other
+ * rules. Both rules share the same selectors, so the absorbed writes keep
+ * their recorded specificity, and the grown rule keeps its own weakest one.
  *
- * @param  {RuleWriteProfile} profile  The profile to copy.
- * @return {RuleWriteProfile}          A copy of the profile.
+ * @param  {RuleWriteProfile} profile         The profile of the rule that grew.
+ * @param  {RuleWriteProfile} absorbedWrites  The profile of the rule whose declarations were appended.
+ * @return {RuleWriteProfile}                 The profile of the grown rule.
  */
-function copyWriteProfile (profile) {
-  return {
-    specificityByProperty: new Map(profile.specificityByProperty),
-    weakestSpecificity: profile.weakestSpecificity,
-    strongestSpecificity: profile.strongestSpecificity,
-    writesStandardProperty: profile.writesStandardProperty
-  };
-}
-
-/**
- * Folds one rule's writes into another's profile, which is how a profile stays
- * current after a merge appends declarations to a rule. Both rules share the
- * same selectors, so the absorbed writes keep their recorded specificity.
- *
- * @param {RuleWriteProfile} profile         The profile of the rule that grew.
- * @param {RuleWriteProfile} absorbedWrites  The profile of the rule whose declarations were appended.
- */
-function absorbWriteProfile (profile, absorbedWrites) {
-  for (const [property, specificity] of absorbedWrites.specificityByProperty) {
-    addWrittenProperty(profile, property, specificity);
+function combineWriteProfiles (profile, absorbedWrites) {
+  startGathering();
+  const { float64, int32 } = heap;
+  for (const writes of [profile, absorbedWrites]) {
+    for (let index = 0; index < writes.leafCount; index++) {
+      gatherWrite(int32[writes.leafIds + index], float64[writes.specificities + index]);
+    }
   }
+  return finishGathering(profile.weakestSpecificity);
 }
 
 /**
@@ -208,58 +261,21 @@ function absorbWriteProfile (profile, absorbedWrites) {
  * @return {object}                An index exposing `recordRule` and `blocksRelocation`.
  */
 function createOverrideIndex (profileByRule) {
-  const entriesByProperty = new Map();
+  // The entries written to each leaf property live in the override tables,
+  // which only one index uses at a time
+  const epoch = beginOverrideTable();
   // The rules and positions recorded since the index was last needed,
   // alternating, in the order they were recorded
   const queuedRecords = [];
 
   /**
-   * Records that a property is written at a position with a given specificity.
-   *
-   * @param {string|symbol} property     The leaf property name, or an index key.
-   * @param {number}        position     The slot the writing rule occupies.
-   * @param {Array}         specificity  The specificity the declaration applies with.
+   * Throws when the tables have moved on to another index, which would leave
+   * this one reading entries that are not its own.
    */
-  function addEntry (property, position, specificity) {
-    let entries = entriesByProperty.get(property);
-    if (!entries) {
-      entries = [];
-      entriesByProperty.set(property, entries);
+  function assertInUse () {
+    if (!isCurrentEpoch(epoch)) {
+      throw new Error('An override index was used after another one began');
     }
-    while (entries.length && compareSpecificity(entries[entries.length - 1].specificity, specificity) <= 0) {
-      entries.pop();
-    }
-    entries.push({ position, specificity });
-  }
-
-  /**
-   * Whether some rule after a position writes to a property with at least a
-   * given specificity, and could therefore win the cascade against it.
-   *
-   * @param  {string|symbol} property     The leaf property name, or an index key.
-   * @param  {number}        position     The position to search after.
-   * @param  {Array}         specificity  The specificity to compare against.
-   * @return {boolean}                    True when a later rule could override the property.
-   */
-  function hasStrongerEntryAfter (property, position, specificity) {
-    const entries = entriesByProperty.get(property);
-    if (!entries) {
-      return false;
-    }
-    let low = 0;
-    let high = entries.length;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (entries[middle].position > position) {
-        high = middle;
-      } else {
-        low = middle + 1;
-      }
-    }
-    if (low === entries.length) {
-      return false;
-    }
-    return compareSpecificity(entries[low].specificity, specificity) >= 0;
   }
 
   /**
@@ -287,14 +303,15 @@ function createOverrideIndex (profileByRule) {
    * @param {number} position  The slot the rule occupies.
    */
   function indexRule (rule, position) {
-    const profile = getWriteProfile(rule);
-    if (!profile.specificityByProperty.size) {
+    const { leafIds, leafCount, specificities, strongestSpecificity } = getWriteProfile(rule);
+    if (!leafCount) {
       return;
     }
-    for (const [property, specificity] of profile.specificityByProperty) {
-      addEntry(property, position, specificity);
+    // Adding an entry may grow the arena, so it is read afresh for each entry
+    for (let index = 0; index < leafCount; index++) {
+      addLeafEntry(heap.int32[leafIds + index], position, heap.float64[specificities + index]);
     }
-    addEntry(ANY_PROPERTY, position, profile.strongestSpecificity);
+    addAnyEntry(position, strongestSpecificity);
   }
 
   /**
@@ -302,6 +319,7 @@ function createOverrideIndex (profileByRule) {
    * reads as though each had been indexed when it was recorded.
    */
   function indexQueuedRules () {
+    assertInUse();
     for (let index = 0; index < queuedRecords.length; index += 2) {
       indexRule(queuedRecords[index], queuedRecords[index + 1]);
     }
@@ -330,9 +348,7 @@ function createOverrideIndex (profileByRule) {
    */
   function absorbRule (rule, absorbedRule) {
     indexQueuedRules();
-    const grownProfile = copyWriteProfile(getWriteProfile(rule));
-    absorbWriteProfile(grownProfile, getWriteProfile(absorbedRule));
-    profileByRule.set(rule, grownProfile);
+    profileByRule.set(rule, combineWriteProfiles(getWriteProfile(rule), getWriteProfile(absorbedRule)));
   }
 
   /**
@@ -348,20 +364,7 @@ function createOverrideIndex (profileByRule) {
    */
   function blocksRelocation (movingRule, afterPosition) {
     indexQueuedRules();
-    const profile = getWriteProfile(movingRule);
-    const specificity = profile.weakestSpecificity;
-    for (const property of profile.specificityByProperty.keys()) {
-      if (hasStrongerEntryAfter(property, afterPosition, specificity)) {
-        return true;
-      }
-    }
-    if (profile.writesStandardProperty && hasStrongerEntryAfter(RESET_ALL_PROPERTY, afterPosition, specificity)) {
-      return true;
-    }
-    return (
-      profile.specificityByProperty.has(RESET_ALL_PROPERTY) &&
-      hasStrongerEntryAfter(ANY_PROPERTY, afterPosition, specificity)
-    );
+    return blocksRelocationInTable(getWriteProfile(movingRule), epoch, afterPosition);
   }
 
   return {

@@ -17,6 +17,7 @@ import {
   reorderLayerBlocksToMatchStatement,
   simplifyNestedMediaRules
 } from './at-rules.js';
+import { clearLeafPropertyIds } from './declaration-writes.js';
 import { removeEmptyRules } from './empty-rules.js';
 import { expandPureNestedRules } from './expand-nesting.js';
 import {
@@ -25,6 +26,7 @@ import {
   factorCommonParents,
   factorSelectorBranches
 } from './factor-parents.js';
+import { resetHeap } from './heap.js';
 import {
   clearNestedBlocksSignatureCache,
   clearRunMeasureCaches,
@@ -45,6 +47,7 @@ import {
   nestFlatRules,
   placeNestedRulesInList
 } from './nest-rules.js';
+import { resetOverrideTables } from './override-table.js';
 import {
   removeFullyOverriddenSelectors,
   removeOverriddenMultiSelectorProperties,
@@ -84,6 +87,9 @@ const optimizedRuleListsByContent = new Map();
  * filled them.
  */
 function clearOptimizationCaches () {
+  resetHeap();
+  resetOverrideTables();
+  clearLeafPropertyIds();
   clearSpecificityCache();
   clearNormalizedSelectorCache();
   clearCandidateParentSelectorCache();
