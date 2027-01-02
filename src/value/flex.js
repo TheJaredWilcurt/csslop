@@ -14,12 +14,20 @@ import { splitTopLevelComponents } from '../parser/source-search.js';
 const UNITLESS_NUMBER_PATTERN = /^(?:\d*\.)?\d+$/;
 
 /**
- * Matches a zero flex basis, written unitless, as a percentage, or as zero
- * pixels. The shorthand reads an omitted basis as this zero basis.
+ * Matches a zero flex basis written as a percentage. The shorthand reads an
+ * omitted basis as this zero basis, so it can be left out.
  *
  * @type {RegExp}
  */
-const ZERO_BASIS_PATTERN = /^0(?:%|px)?$/;
+const ZERO_PERCENT_BASIS_PATTERN = /^0%$/;
+
+/**
+ * Matches a zero flex basis written as a length, either unitless or in pixels.
+ * Unlike a zero percentage it cannot be left out, since 0px is not 0%.
+ *
+ * @type {RegExp}
+ */
+const ZERO_LENGTH_BASIS_PATTERN = /^0(?:px)?$/;
 
 /**
  * Determines whether a flex component is a unitless number.
@@ -78,9 +86,11 @@ function parseFlexComponents (value) {
 
 /**
  * Writes grow, shrink, and basis as the shortest `flex` value that reads back
- * the same components. A shrink of `1` and a zero basis are both defaults that
- * are left out, and a grow of `1` with a shrink of `1` is written as the basis
- * alone.
+ * the same components. A shrink of `1` and a zero percentage basis are both
+ * defaults that are left out, and a grow of `1` with a shrink of `1` is written
+ * as the basis alone. A zero length basis is never left out, so it is written
+ * as `0q` after one or two factors, where a bare zero would read as a factor,
+ * and as a bare `0` after three factors.
  *
  * @param  {string} grow    The flex-grow component.
  * @param  {string} shrink  The flex-shrink component.
@@ -92,8 +102,14 @@ function serializeFlexComponents (grow, shrink, basis) {
     return 'none';
   }
   const hasDefaultShrink = shrink === '1';
-  if (ZERO_BASIS_PATTERN.test(basis)) {
+  if (ZERO_PERCENT_BASIS_PATTERN.test(basis)) {
     return hasDefaultShrink ? grow : grow + ' ' + shrink;
+  }
+  if (ZERO_LENGTH_BASIS_PATTERN.test(basis)) {
+    if (!hasDefaultShrink) {
+      return [grow, shrink, '0'].join(' ');
+    }
+    basis = '0q';
   }
   if (grow === '1' && hasDefaultShrink) {
     return basis;

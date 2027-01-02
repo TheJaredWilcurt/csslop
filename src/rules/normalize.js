@@ -287,9 +287,10 @@ function computeNormalizedMedia (media) {
   media = media.replace(/\s+/g, ' ').replace(/\s*([:,])\s*/g, '$1').replace(/\s*([=<>])\s*/g, '$1').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\b(?:all and )/gi, '');
   // Simplify the math functions first, so the lengths they resolve to are converted to range syntax below
   media = normalizeMediaQueryMathFunctions(media);
-  // Convert min-width/max-width to range syntax (e.g. min-width:768px → width>=768px)
-  media = media.replace(/min-width:(\d+[a-z%]*)/gi, 'width>=$1').replace(/max-width:(\d+[a-z%]*)/gi, 'width<=$1');
-  media = media.replace(/min-height:(\d+[a-z%]*)/gi, 'height>=$1').replace(/max-height:(\d+[a-z%]*)/gi, 'height<=$1');
+  // Convert min/max width and height to range syntax (e.g. min-width:768px → width>=768px, max-width:calc(100% - 300px) → width<=calc(100% - 300px))
+  // The captured value is a run of characters with no parenthesis, or a single parenthesized group such as the arguments of a calc()
+  media = media.replace(/min-width:((?:[^()]|\([^()]*\))+)/gi, 'width>=$1').replace(/max-width:((?:[^()]|\([^()]*\))+)/gi, 'width<=$1');
+  media = media.replace(/min-height:((?:[^()]|\([^()]*\))+)/gi, 'height>=$1').replace(/max-height:((?:[^()]|\([^()]*\))+)/gi, 'height<=$1');
   // Combine adjacent min+max range queries into a single range expression: (width>=X) and (width<=Y) → (X<=width<=Y)
   media = media.replace(
     /\((\w+)>=(\d+[a-z%]*)\)\s+and\s+\((\w+)<=(\d+[a-z%]*)\)/gi,
@@ -388,8 +389,49 @@ function canUnwrapSupports (supports) {
   return supports === '(display:grid)' || supports === '(display:flex)';
 }
 
+/**
+ * Reports whether the body of a grouping at-rule holds declarations that style
+ * an element, which only happens when the at-rule is nested in a style rule.
+ *
+ * @param  {Array}   entries  The entries of the at-rule body.
+ * @return {boolean}          Whether any entry is a declaration.
+ */
+function holdsStyleDeclarations (entries) {
+  return (entries || []).some((entry) => {
+    return entry.type === 'declaration' && Boolean(entry.property);
+  });
+}
+
+/**
+ * Unwraps every `@supports` block whose condition is universally supported, at
+ * the top level and within grouping at-rules, so the rules it holds are merged
+ * and pruned with the rules around them. Style rules are left as they are,
+ * since the nested rules inside them are written in a different context.
+ *
+ * @param  {Array} rules  The sibling AST entries.
+ * @return {Array}        The sibling entries with the universally supported blocks unwrapped.
+ */
+function unwrapUniversallySupportedSupports (rules) {
+  return rules.flatMap((rule) => {
+    if (rule.type === 'rule') {
+      return [rule];
+    }
+    if (rule.rules) {
+      rule.rules = unwrapUniversallySupportedSupports(rule.rules);
+    }
+    const unwrapsBlock = (
+      rule.type === 'supports' &&
+      canUnwrapSupports(normalizeSupports(rule.supports)) &&
+      !holdsStyleDeclarations(rule.rules)
+    );
+    return unwrapsBlock ? rule.rules : [rule];
+  });
+}
+
 export {
   canUnwrapSupports,
+  holdsStyleDeclarations,
+  unwrapUniversallySupportedSupports,
   clearNormalizedMediaCache,
   containsIEHack,
   normalizeLayerNames,

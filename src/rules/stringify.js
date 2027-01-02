@@ -23,6 +23,7 @@ import {
 import { mergeAdjacentRulesWithIdenticalBodies } from './merge-rule-strings.js';
 import {
   canUnwrapSupports,
+  holdsStyleDeclarations,
   normalizeLayerNames,
   normalizeLegacyPseudoElements,
   normalizeMedia,
@@ -182,19 +183,6 @@ function joinDeclarationsAndNestedRules (renderedDeclarations, renderedNestedRul
     return renderedDeclarations + ';' + renderedNestedRules;
   }
   return renderedDeclarations + renderedNestedRules;
-}
-
-/**
- * Reports whether the body of a grouping at-rule holds declarations that style
- * an element, which only happens when the at-rule is nested in a style rule.
- *
- * @param  {Array}   entries  The entries of the at-rule body.
- * @return {boolean}          Whether any entry is a declaration.
- */
-function holdsStyleDeclarations (entries) {
-  return (entries || []).some((entry) => {
-    return entry.type === 'declaration' && Boolean(entry.property);
-  });
 }
 
 /**

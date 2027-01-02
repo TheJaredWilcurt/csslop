@@ -4,7 +4,10 @@
 
 import { resolveCustomPropertyValues } from '../rules/custom-properties.js';
 import { resolveGeneratedContentInitialKeywords } from '../rules/generated-content.js';
-import { normalizeRuleSelectors } from '../rules/normalize.js';
+import {
+  normalizeRuleSelectors,
+  unwrapUniversallySupportedSupports
+} from '../rules/normalize.js';
 import { resolvePositionTryReferences } from '../rules/position-try.js';
 import { resolveRootRelativeMathUnits } from '../rules/root-relative-math.js';
 import { rewriteStyleDeclarationLists } from '../rules/walk.js';
@@ -16,7 +19,8 @@ import { rewriteStyleDeclarationLists } from '../rules/walk.js';
  * function of a `:root` declaration is written as `em`, every `content: initial` of a
  * `::before` or `::after` rule is written as the `none` it computes to, every
  * `@position-try` reference a built-in keyword can stand in for is replaced by
- * it, and every custom property holds the token stream it resolves to.
+ * it, every `@supports` block whose condition is universally supported is
+ * unwrapped, and every custom property holds the token stream it resolves to.
  *
  * @param  {Array}  rules    The top-level AST entries, already cleaned.
  * @param  {object} context  The minification context of the stylesheet.
@@ -27,7 +31,7 @@ function normalizeStylesheet (rules, context) {
   normalizeRuleSelectors(flatRules);
   resolveRootRelativeMathUnits(flatRules);
   resolveGeneratedContentInitialKeywords(flatRules);
-  const resolvedRules = resolvePositionTryReferences(flatRules);
+  const resolvedRules = unwrapUniversallySupportedSupports(resolvePositionTryReferences(flatRules));
   return rewriteStyleDeclarationLists(resolvedRules, (entries) => {
     return resolveCustomPropertyValues(entries, context);
   });
