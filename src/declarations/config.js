@@ -49,6 +49,7 @@ const shorthandMap = {
   overflow: ['overflow-x', 'overflow-y'],
   gap: ['row-gap', 'column-gap'],
   flex: ['flex-grow', 'flex-shrink', 'flex-basis'],
+  'flex-flow': ['flex-direction', 'flex-wrap'],
   outline: ['outline-width', 'outline-style', 'outline-color'],
   'border-radius': ['border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius'],
   'border-width': ['border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width'],

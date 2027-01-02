@@ -275,6 +275,46 @@ function foldRepeatedGroupingBlocks (rules) {
 }
 
 /**
+ * Reports whether a grouping block in a style rule's body repeats the selectors of the nested rule right before it, so the block can be folded into that rule. Every entry of the block has to be a rule with those same selectors, and the entries may hold nested rules, since the rule they fold into is nested in turn.
+ *
+ * @param  {object}  rule           The nested style rule that would receive the block.
+ * @param  {object}  groupingBlock  The entry following the rule in the same body.
+ * @return {boolean}                True when every entry of the block is a rule with the same selectors as `rule`.
+ */
+function canFoldNestedGroupingBlockIntoRule (rule, groupingBlock) {
+  if (!FOLDABLE_GROUPING_BLOCK_TYPES.has(groupingBlock.type) || rule.type !== 'rule' || !rule.selectors?.length) {
+    return false;
+  }
+  const selectorList = rule.selectors.join(',');
+  const content = groupingBlock.rules || [];
+  return content.length > 0 && content.every((child) => {
+    return child.type === 'rule' && child.selectors?.join(',') === selectorList;
+  });
+}
+
+/**
+ * Folds every grouping block in a style rule's body that repeats the nested rule before it into that rule, at every depth of nesting. A rule that receives a block is folded again, since the block's content may repeat a rule nested inside it.
+ *
+ * @param  {object} rule  The AST entry, whose body may hold repeated blocks.
+ * @return {object}       The entry with its repeated blocks folded into the rules before them.
+ */
+function foldRepeatedGroupingBlocksInRuleBody (rule) {
+  if (rule.type !== 'rule' || !rule.declarations) {
+    return rule;
+  }
+  const declarations = [];
+  for (const entry of rule.declarations) {
+    const previous = declarations.at(-1);
+    if (previous && canFoldNestedGroupingBlockIntoRule(previous, entry)) {
+      declarations[declarations.length - 1] = foldRepeatedGroupingBlocksInRuleBody(foldGroupingBlockIntoRule(previous, entry));
+    } else {
+      declarations.push(foldRepeatedGroupingBlocksInRuleBody(entry));
+    }
+  }
+  return { ...rule, declarations };
+}
+
+/**
  * Describes a declaration by the property it names and the value it holds once
  * minified. Two declarations with the same description write the same value to
  * the same property, so the order they are applied in never changes the cascade.
@@ -846,6 +886,7 @@ export {
   deduplicateKeyframes,
   FOLDABLE_GROUPING_BLOCK_TYPES,
   foldRepeatedGroupingBlocks,
+  foldRepeatedGroupingBlocksInRuleBody,
   mergeContainerRules,
   mergeLayerRules,
   mergeMediaRules,

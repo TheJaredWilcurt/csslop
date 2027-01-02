@@ -147,7 +147,8 @@ function computeMinifiedValue (declaration) {
         // substituted token types can affect the consuming grammar.
         // The boundaries keep this match limited to a standalone dimension token.
         value = value.replace(/(^|\s|,|\(|\))0(?:px|em|rem|vw|vh|cm|mm|in|pt|pc|ex|ch|vmin|vmax)(?=\s|,|$|\)|!)/g, '$10');
-      } else {
+      } else if (declaration.property !== 'flex') {
+        // A zero flex basis keeps its unit here, since a bare zero after one or two factors reads as a factor, and the flex minifier picks the unit
         value = removeUnitsFromZeroLengthDimensions(value);
       }
     }

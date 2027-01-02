@@ -23,14 +23,12 @@ const knownBad = [
   'effeckt-v0.5.0.css',
   'finimalism-v12.0.0.css',
   'fomantic-v2.9.4.css',
-  'hover-buttons-v0.15.0.css',
   'obsidian-colored-sidebar-v2.0.0.css',
   'patternfly-v6.5.2.css',
   'semantic-v2.5.0.css',
   'shards-v3.0.0.css',
   'stackoverflow-dark-v5.1.2.css',
-  'tocas-v5.7.0.css',
-  'uswds-v3.13.0.css'
+  'tocas-v5.7.0.css'
 ];
 
 const onlyThese = [

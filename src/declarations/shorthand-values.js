@@ -304,6 +304,30 @@ function buildFlexValue ({ valueMap, importantSuffix }) {
 }
 
 /**
+ * Builds a `flex-flow` value from its direction and wrap longhands, omitting
+ * each one that holds its initial value. A direction of `row` is only kept when
+ * the wrap is `nowrap` too, so the value is never empty.
+ *
+ * @param  {ShorthandComponents} components  The collected longhand values.
+ * @return {string|null}                     The shorthand value, or null when it cannot be built.
+ */
+function buildFlexFlowValue ({ valueMap, importantSuffix }) {
+  const direction = valueMap.get('flex-direction');
+  const wrap = valueMap.get('flex-wrap');
+  if (!direction || !wrap) {
+    return null;
+  }
+  const result = [];
+  if (direction !== 'row' || wrap === 'nowrap') {
+    result.push(direction);
+  }
+  if (wrap !== 'nowrap') {
+    result.push(wrap);
+  }
+  return result.join(' ') + importantSuffix;
+}
+
+/**
  * Builds the value of a shorthand that applies one value to every longhand it
  * sets, such as `marker` or the bidirectional gap decoration rules. Such a
  * shorthand cannot express longhands that differ, so the group only collapses
@@ -393,6 +417,7 @@ const NAMED_SHORTHAND_BUILDERS = {
   'border-image': buildBorderImageValue,
   columns: buildColumnsValue,
   flex: buildFlexValue,
+  'flex-flow': buildFlexFlowValue,
   font: buildFontValue,
   'list-style': buildListStyleValue,
   mask: buildMaskValue,

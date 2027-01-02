@@ -253,15 +253,16 @@ function restateRemAsEmInMathFunctions (value) {
 
 /**
  * Simplifies the math functions of a `@media` query, whose `em` and `rem`
- * lengths both measure the initial font size, so a `rem` inside a math function
- * is restated as `em` first. Only the math functions are simplified, leaving
- * the rest of the query as it is.
+ * lengths both measure the initial font size, so every `rem` length in the
+ * query, whether standing alone or inside a math function, is restated as `em`
+ * first. Only the math functions are simplified, leaving the rest of the query
+ * as it is.
  *
  * @param  {string} media  The `@media` query string, with its whitespace already collapsed.
  * @return {string}        The query with its math functions simplified.
  */
 function normalizeMediaQueryMathFunctions (media) {
-  return restateRemAsEmInMathFunctions(media).replace(MATH_FUNCTION_CALL, (mathFunction) => {
+  return convertRemUnitsToEm(media).replace(MATH_FUNCTION_CALL, (mathFunction) => {
     return normalizeMathFunctions(mathFunction, '');
   });
 }

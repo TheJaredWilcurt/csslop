@@ -150,14 +150,15 @@ const LEADING_TYPE_SELECTOR_PATTERN = /^[a-z][a-z0-9-]*(?=[:.#[])/i;
 const COMPOUND_SEPARATOR_PATTERN = /[\s>+~]/;
 
 /**
- * Matches a single pseudo-class or pseudo-element at the very end of a
- * selector, including its argument list when it has one, such as `:before`,
- * `:hover`, or `:not(.x)`. Its first capture is the colon-prefixed pseudo, so
- * the text before the match is the compound the pseudo applies to.
+ * Matches the run of pseudo-classes and pseudo-elements at the very end of a
+ * selector, each with its argument list when it has one, such as `:hover:focus`
+ * or `:before`, or `:not(.x):hover`. Every colon-prefixed pseudo in the run
+ * starts with a colon, so the text before the match is the compound the run
+ * applies to.
  *
  * @type {RegExp}
  */
-const TRAILING_PSEUDO_PATTERN = /:{1,2}[a-z][a-z-]*(?:\([^()]*\))?$/i;
+const TRAILING_PSEUDO_PATTERN = /(?::{1,2}[a-z][a-z-]*(?:\([^()]*\))?)+$/i;
 
 /**
  * Matches a selector ending in whitespace or an explicit combinator, which

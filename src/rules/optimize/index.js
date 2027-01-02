@@ -9,6 +9,7 @@ import { stringifyRule } from '../stringify.js';
 import {
   deduplicateKeyframes,
   foldRepeatedGroupingBlocks,
+  foldRepeatedGroupingBlocksInRuleBody,
   mergeContainerRules,
   mergeLayerRules,
   mergeMediaRules,
@@ -465,6 +466,11 @@ const OPTIMIZATION_PASSES = [
   },
   {
     run: function (rules) {
+      return expandPureNestedRules(rules);
+    }
+  },
+  {
+    run: function (rules) {
       return nestFlatRules(rules);
     },
     listsEveryChange: true
@@ -473,6 +479,17 @@ const OPTIMIZATION_PASSES = [
     run: function (rules) {
       rules.forEach(factorSelectorBranches);
       return mergeIdenticalNestedRules(rules);
+    }
+  },
+  {
+    run: function (rules) {
+      return nestFlatRules(rules);
+    },
+    listsEveryChange: true
+  },
+  {
+    run: function (rules) {
+      return rules.map(foldRepeatedGroupingBlocksInRuleBody);
     }
   },
   {
