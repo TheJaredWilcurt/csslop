@@ -1,11 +1,16 @@
 /* eslint-disable import-x/no-extraneous-dependencies */
 
 /**
- * @file Compares the built library with its WebAssembly kernels on and off,
- *       on real world stylesheets, checking that both produce identical
+ * @file Compares the built library with its WebAssembly kernels off, with
+ *       each module's kernels on by themselves, and with every kernel on, on
+ *       real world stylesheets, checking that every run produces identical
  *       output. Run `npm run build:lib` first.
  *
- *       node ./scripts/wasm/benchmark.js [rounds] [name filter]
+ *       node ./scripts/wasm/benchmark.js [rounds] [largest size in bytes]
+ *
+ *       The runs take turns on every stylesheet, so a machine that slows down
+ *       part way through slows every run alike, and the times are measured
+ *       as CPU time, which other programs on the machine do not add to.
  */
 
 import getRealWorldCSS from 'real-world-css-libraries';
@@ -18,24 +23,16 @@ import {
 } from '../../dist/csslop.js';
 
 const rounds = Number(process.argv[2]) || 3;
-const filter = (process.argv[3] || '').toLowerCase();
-const maximumSize = 300000;
+const maximumSize = Number(process.argv[3]) || 300000;
 
 /**
- * Minifies every library once, timing the whole run.
+ * Measures the CPU time the process has used.
  *
- * @param  {Array}   libraries  The libraries to minify.
- * @param  {boolean} useWasm    Whether the WebAssembly kernels are on.
- * @return {object}             The total time in milliseconds, and each output.
+ * @return {number} The CPU time in milliseconds.
  */
-function runOnce (libraries, useWasm) {
-  setWasmEnabled(useWasm);
-  const outputs = [];
-  const start = performance.now();
-  for (const library of libraries) {
-    outputs.push(minifyCSS(library.source));
-  }
-  return { time: performance.now() - start, outputs };
+function readCpuTime () {
+  const usage = process.cpuUsage();
+  return (usage.user + usage.system) / 1000;
 }
 
 /**
@@ -43,40 +40,58 @@ function runOnce (libraries, useWasm) {
  */
 async function benchmark () {
   await wasmReady;
-  if (!getWasmStatus().available) {
-    throw new Error('WebAssembly is unavailable: ' + getWasmStatus().reason);
+  setWasmEnabled(true);
+  const status = getWasmStatus();
+  if (!status.available) {
+    throw new Error('WebAssembly is unavailable: ' + JSON.stringify(status.modules));
   }
+  const moduleOf = (id) => {
+    return id.includes('override-table') ? 'heap' : 'strings';
+  };
+  const configurations = [
+    { name: 'JavaScript', selection: false },
+    { name: 'heap module only', selection: status.kernels.filter((id) => moduleOf(id) === 'heap') },
+    { name: 'strings module only', selection: status.kernels.filter((id) => moduleOf(id) === 'strings') },
+    { name: 'every kernel', selection: true }
+  ];
   const libraries = getRealWorldCSS(true).filter((library) => {
-    return library.source.length <= maximumSize && library.fileName.toLowerCase().includes(filter);
+    return library.source.length <= maximumSize;
   });
   const totalSize = libraries.reduce((sum, library) => sum + library.source.length, 0);
-  console.log('Minifying ' + libraries.length + ' libraries (' + Math.round(totalSize / 1024) + ' KB), ' + rounds + ' rounds each way');
+  console.log('Minifying ' + libraries.length + ' libraries (' + Math.round(totalSize / 1024) + ' KB), ' + rounds + ' rounds after a warm-up round');
 
-  const times = { js: [], wasm: [] };
+  const times = configurations.map(() => 0);
   let mismatches = 0;
-  for (let round = 0; round < rounds; round++) {
-    // Alternate which goes first, so neither always runs on a warmer JIT
-    const order = round % 2 ? [false, true] : [true, false];
-    const results = {};
-    for (const useWasm of order) {
-      results[useWasm] = runOnce(libraries, useWasm);
-      times[useWasm ? 'wasm' : 'js'].push(results[useWasm].time);
-    }
-    results.true.outputs.forEach((output, index) => {
-      if (output !== results.false.outputs[index]) {
+  for (let round = 0; round <= rounds; round++) {
+    libraries.forEach((library, libraryIndex) => {
+      const outputs = [];
+      for (let turn = 0; turn < configurations.length; turn++) {
+        // Each stylesheet starts from a different configuration
+        const configurationIndex = (turn + libraryIndex + round) % configurations.length;
+        setWasmEnabled(configurations[configurationIndex].selection);
+        const start = readCpuTime();
+        outputs[configurationIndex] = minifyCSS(library.source);
+        if (round > 0) {
+          times[configurationIndex] += readCpuTime() - start;
+        }
+      }
+      if (outputs.some((output) => output !== outputs[0])) {
         mismatches++;
-        console.log('Output differs for ' + libraries[index].fileName);
+        console.log('Output differs for ' + library.fileName);
       }
     });
   }
-  setWasmEnabled(true);
+  setWasmEnabled(null);
 
-  const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  const js = median(times.js);
-  const wasm = median(times.wasm);
-  console.log('JavaScript kernels:  ' + js.toFixed(0) + 'ms (median)');
-  console.log('WebAssembly kernels: ' + wasm.toFixed(0) + 'ms (median)');
-  console.log('Change: ' + (((js - wasm) / js) * 100).toFixed(1) + '% faster with WebAssembly');
+  const javascriptTime = times[0];
+  configurations.forEach((configuration, index) => {
+    const change = ((javascriptTime - times[index]) / javascriptTime) * 100;
+    console.log(
+      configuration.name.padEnd(20) +
+      (times[index] / rounds).toFixed(0).padStart(7) + 'ms CPU per round' +
+      (index ? '  ' + (change >= 0 ? change.toFixed(1) + '% faster' : (-change).toFixed(1) + '% slower') : '')
+    );
+  });
   console.log(mismatches ? mismatches + ' outputs differed' : 'Outputs identical');
   if (mismatches) {
     process.exitCode = 1;

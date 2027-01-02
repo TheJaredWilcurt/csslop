@@ -53,50 +53,95 @@ function isSelectorNameCharacter (characterCode) {
 }
 
 /**
- * Compares two specificity tuples [ids, classes, types] lexicographically.
+ * A specificity is held as a single number, packing its ids, classes, and
+ * types counts into one integer as `ids * 2^34 + classes * 2^17 + types`. Each
+ * count fits in its own bits, so comparing two specificities is comparing two
+ * numbers, and adding them adds each count, without building any tuple. The
+ * packed number stays an exact integer as long as classes and types stay
+ * below 2^17 and ids below 2^19.
  *
- * @param  {Array}  first   The first specificity tuple.
- * @param  {Array}  second  The second specificity tuple.
- * @return {number}         Negative, zero, or positive per standard comparison.
+ * @type {number}
  */
-function compareSpecificity (first, second) {
-  return (
-    (first[0] - second[0]) ||
-    (first[1] - second[1]) ||
-    (first[2] - second[2])
-  );
+const COUNT_LIMIT = 2 ** 17;
+const ID_LIMIT = 2 ** 19;
+const CLASS_WEIGHT = COUNT_LIMIT;
+const ID_WEIGHT = COUNT_LIMIT * COUNT_LIMIT;
+
+/**
+ * The specificity of a selector that counts nothing, such as `*`.
+ *
+ * @type {number}
+ */
+const ZERO_SPECIFICITY = 0;
+
+/**
+ * Thrown when a specificity would count more than fits in its packed number,
+ * which takes a selector of more than 131,071 classes or types. The minifier
+ * then leaves the stylesheet as it was written, rather than risk reordering it
+ * on a specificity it cannot hold exactly.
+ */
+class SpecificityOverflowError extends Error {}
+
+/**
+ * Packs the counts of a specificity into its single number.
+ *
+ * @param  {number} ids      The count of id selectors.
+ * @param  {number} classes  The count of class, attribute, and pseudo-class selectors.
+ * @param  {number} types    The count of type and pseudo-element selectors.
+ * @return {number}          The packed specificity.
+ */
+function packSpecificity (ids, classes, types) {
+  if (ids >= ID_LIMIT || classes >= COUNT_LIMIT || types >= COUNT_LIMIT) {
+    throw new SpecificityOverflowError('A selector counts more specificity than can be held exactly');
+  }
+  return ids * ID_WEIGHT + classes * CLASS_WEIGHT + types;
 }
 
 /**
- * Computes the CSS specificity of a single complex selector as an
- * [ids, classes, types] tuple. The nesting selector `&` is ignored because its
+ * Compares two specificities, by their ids, then classes, then types counts.
+ *
+ * @param  {number} first   The first specificity.
+ * @param  {number} second  The second specificity.
+ * @return {number}         Negative, zero, or positive per standard comparison.
+ */
+function compareSpecificity (first, second) {
+  return first - second;
+}
+
+/**
+ * Computes the CSS specificity of a single complex selector as a
+ * packed number. The nesting selector `&` is ignored because its
  * contribution comes from the shared parent when comparing sibling selectors.
  * Functional pseudo-classes `:is()`, `:not()`, `:has()`, and `:matches()` add
  * the maximum specificity of their arguments; `:where()` adds nothing.
  *
  * @param  {string} selector  A single complex selector string.
- * @return {Array}            The [ids, classes, types] specificity tuple.
+ * @return {number}           The packed specificity.
  */
 function computeSpecificity (selector) {
-  const specificity = [0, 0, 0];
+  let ids = 0;
+  let classes = 0;
+  let types = 0;
+  // The strongest argument of each `:is()`-like pseudo-class, already packed
+  let innerSpecificity = ZERO_SPECIFICITY;
   const text = selector.trim();
   let index = 0;
   while (index < text.length) {
     const character = text[index];
     if (character === '#') {
-      specificity[0]++;
+      ids++;
       index = skipSelectorName(text, index + 1);
     } else if (character === '.') {
-      specificity[1]++;
+      classes++;
       index = skipSelectorName(text, index + 1);
     } else if (character === '[') {
-      specificity[1]++;
+      classes++;
       // An attribute selector that never closes runs to the end of the selector
       const closeBracketIndex = findMatchingBracket(text, index);
       index = closeBracketIndex === -1 ? text.length : closeBracketIndex + 1;
     } else if (character === ':') {
       if (text[index + 1] === ':') {
-        specificity[2]++;
+        types++;
         index = skipSelectorName(text, index + 2);
       } else {
         const nameStart = index + 1;
@@ -110,20 +155,17 @@ function computeSpecificity (selector) {
           if (name === 'where') {
             // :where() contributes zero specificity
           } else if (name === 'is' || name === 'not' || name === 'has' || name === 'matches') {
-            const innerMax = maxSelectorSpecificity(inner);
-            specificity[0] += innerMax[0];
-            specificity[1] += innerMax[1];
-            specificity[2] += innerMax[2];
+            innerSpecificity = addSpecificity(innerSpecificity, maxSelectorSpecificity(inner));
           } else {
-            specificity[1]++;
+            classes++;
           }
           index = argumentsEnd + 1;
         } else {
           // Legacy single-colon pseudo-elements count as pseudo-elements
           if (name === 'before' || name === 'after' || name === 'first-line' || name === 'first-letter') {
-            specificity[2]++;
+            types++;
           } else {
-            specificity[1]++;
+            classes++;
           }
           index = nameEnd;
         }
@@ -132,14 +174,14 @@ function computeSpecificity (selector) {
       // Universal selector and nesting selector add no counted specificity here
       index++;
     } else if (isAsciiLetter(text.charCodeAt(index))) {
-      specificity[2]++;
+      types++;
       index = skipSelectorName(text, index);
     } else {
       // Combinators and whitespace do not affect specificity
       index++;
     }
   }
-  return specificity;
+  return addSpecificity(packSpecificity(ids, classes, types), innerSpecificity);
 }
 
 /**
@@ -148,7 +190,7 @@ function computeSpecificity (selector) {
  * merge pass, and a selector list always has the same specificity, so each
  * distinct list is only split and scanned once per stylesheet.
  *
- * @type {Map<string, {strongest: Array, weakest: Array}>}
+ * @type {Map<string, {strongest: number, weakest: number}>}
  */
 const specificityRangeCache = new Map();
 
@@ -159,7 +201,7 @@ const specificityRangeCache = new Map();
  * lives, and a rule measured again skips joining its selectors into the key
  * `specificityRangeCache` needs.
  *
- * @type {WeakMap<Array, {strongest: Array, weakest: Array}>}
+ * @type {WeakMap<Array, {strongest: number, weakest: number}>}
  */
 let specificityRangeBySelectors = new WeakMap();
 
@@ -175,27 +217,26 @@ function clearSpecificityCache () {
 
 /**
  * Scans every selector of a comma-separated list for the strongest and the
- * weakest specificity among them. The returned tuples are frozen because they
- * are shared by everything that asks about the same list.
+ * weakest specificity among them.
  *
  * @param  {string} selectorList  The selector list string.
- * @return {object}               The `strongest` and `weakest` [ids, classes, types] tuples.
+ * @return {object}               The `strongest` and `weakest` packed specificities.
  */
 function computeSpecificityRange (selectorList) {
-  let strongest = [0, 0, 0];
+  let strongest = ZERO_SPECIFICITY;
   let weakest = null;
   for (const selector of splitTopLevelCommaList(selectorList)) {
     const specificity = computeSpecificity(selector);
-    if (compareSpecificity(specificity, strongest) > 0) {
+    if (specificity > strongest) {
       strongest = specificity;
     }
-    if (!weakest || compareSpecificity(specificity, weakest) < 0) {
+    if (weakest === null || specificity < weakest) {
       weakest = specificity;
     }
   }
   return {
-    strongest: Object.freeze(strongest),
-    weakest: Object.freeze(weakest || [0, 0, 0])
+    strongest,
+    weakest: weakest ?? ZERO_SPECIFICITY
   };
 }
 
@@ -204,7 +245,7 @@ function computeSpecificityRange (selectorList) {
  * it the first time it is asked about.
  *
  * @param  {string} selectorList  The selector list string.
- * @return {object}               The `strongest` and `weakest` [ids, classes, types] tuples.
+ * @return {object}               The `strongest` and `weakest` packed specificities.
  */
 function getSpecificityRange (selectorList) {
   let range = specificityRangeCache.get(selectorList);
@@ -220,7 +261,7 @@ function getSpecificityRange (selectorList) {
  * measuring the selector list the first time its array is asked about.
  *
  * @param  {Array}  [selectors]  The rule's selector strings.
- * @return {object}              The `strongest` and `weakest` [ids, classes, types] tuples.
+ * @return {object}              The `strongest` and `weakest` packed specificities.
  */
 function getRuleSpecificityRange (selectors) {
   if (!selectors) {
@@ -235,11 +276,11 @@ function getRuleSpecificityRange (selectors) {
 }
 
 /**
- * Returns the maximum specificity tuple across a comma-separated selector list,
+ * Returns the maximum specificity across a comma-separated selector list,
  * matching how a comma-separated group behaves as `:is()`.
  *
  * @param  {string} selectorList  The selector list string.
- * @return {Array}                The maximum [ids, classes, types] tuple.
+ * @return {number}               The maximum packed specificity.
  */
 function maxSelectorSpecificity (selectorList) {
   return getSpecificityRange(selectorList).strongest;
@@ -249,8 +290,8 @@ function maxSelectorSpecificity (selectorList) {
  * Returns the strongest specificity a rule can match with, which is the highest
  * of its individual selectors.
  *
- * @param  {Array} selectors  The rule's selector strings.
- * @return {Array}            The [ids, classes, types] specificity tuple.
+ * @param  {Array}  selectors  The rule's selector strings.
+ * @return {number}            The packed specificity.
  */
 function maximumRuleSpecificity (selectors) {
   return getRuleSpecificityRange(selectors).strongest;
@@ -262,27 +303,30 @@ function maximumRuleSpecificity (selectors) {
  * specificity, so the weakest selector decides whether another rule is able to
  * override the rule as a whole.
  *
- * @param  {Array} selectors  The rule's selector strings.
- * @return {Array}            The [ids, classes, types] specificity tuple.
+ * @param  {Array}  selectors  The rule's selector strings.
+ * @return {number}            The packed specificity.
  */
 function minimumRuleSpecificity (selectors) {
   return getRuleSpecificityRange(selectors).weakest;
 }
 
 /**
- * Adds two specificity tuples together, which is how a nested selector combines
+ * Adds two specificities together, which is how a nested selector combines
  * with the parent selector it only ever matches through.
  *
- * @param  {Array} first   The first [ids, classes, types] tuple.
- * @param  {Array} second  The second [ids, classes, types] tuple.
- * @return {Array}         The summed specificity tuple.
+ * @param  {number} first   The first packed specificity.
+ * @param  {number} second  The second packed specificity.
+ * @return {number}         The summed packed specificity.
  */
 function addSpecificity (first, second) {
-  return [
-    first[0] + second[0],
-    first[1] + second[1],
-    first[2] + second[2]
-  ];
+  if (!first || !second) {
+    return first + second;
+  }
+  // Adding the packed numbers adds each count, unless a count carries into the next one
+  const types = (first % CLASS_WEIGHT) + (second % CLASS_WEIGHT);
+  const classes = Math.floor(first / CLASS_WEIGHT) % COUNT_LIMIT + Math.floor(second / CLASS_WEIGHT) % COUNT_LIMIT;
+  const ids = Math.floor(first / ID_WEIGHT) + Math.floor(second / ID_WEIGHT);
+  return packSpecificity(ids, classes, types);
 }
 
 /**
@@ -301,7 +345,7 @@ function addSpecificity (first, second) {
  * @return {boolean}            Whether the nested blocks keep their current weight.
  */
 function selectorsShareSpecificity (selectors) {
-  return !selectors.length || Boolean(computeUniformSpecificity(selectors));
+  return !selectors.length || computeUniformSpecificity(selectors) !== null;
 }
 
 /**
@@ -310,7 +354,7 @@ function selectorsShareSpecificity (selectors) {
  * replace a rule's selectors with a new array rather than changing the array
  * in place, so an answer stays valid for as long as its array lives.
  *
- * @type {WeakMap<Array, Array|null>}
+ * @type {WeakMap<Array, number|null>}
  */
 let uniformSpecificityBySelectors = new WeakMap();
 
@@ -318,8 +362,8 @@ let uniformSpecificityBySelectors = new WeakMap();
  * Finds the specificity every selector of a list weighs, measuring each
  * selector on its own the way `selectorsShareSpecificity` does.
  *
- * @param  {Array}      selectors  The selector strings.
- * @return {Array|null}            The shared [ids, classes, types] tuple, or null when the selectors weigh differently or there are none.
+ * @param  {Array}       selectors  The selector strings.
+ * @return {number|null}            The shared packed specificity, or null when the selectors weigh differently or there are none.
  */
 function computeUniformSpecificity (selectors) {
   let sharedSpecificity = null;
@@ -328,7 +372,7 @@ function computeUniformSpecificity (selectors) {
     if (compareSpecificity(range.strongest, range.weakest) !== 0) {
       return null;
     }
-    sharedSpecificity = sharedSpecificity || range.strongest;
+    sharedSpecificity = sharedSpecificity ?? range.strongest;
     if (compareSpecificity(range.strongest, sharedSpecificity) !== 0) {
       return null;
     }
@@ -340,8 +384,8 @@ function computeUniformSpecificity (selectors) {
  * Returns the specificity every selector of a list weighs, measuring the list
  * the first time its array is asked about.
  *
- * @param  {Array}      selectors  The selector strings.
- * @return {Array|null}            The shared [ids, classes, types] tuple, or null when the selectors weigh differently or there are none.
+ * @param  {Array}       selectors  The selector strings.
+ * @return {number|null}            The shared packed specificity, or null when the selectors weigh differently or there are none.
  */
 function getUniformSpecificity (selectors) {
   let uniformSpecificity = uniformSpecificityBySelectors.get(selectors);
@@ -364,12 +408,14 @@ function getUniformSpecificity (selectors) {
 function selectorListsShareSpecificity (firstSelectors, secondSelectors) {
   const firstSpecificity = getUniformSpecificity(firstSelectors);
   const secondSpecificity = getUniformSpecificity(secondSelectors);
-  return Boolean(firstSpecificity) && Boolean(secondSpecificity) && compareSpecificity(firstSpecificity, secondSpecificity) === 0;
+  return firstSpecificity !== null && secondSpecificity !== null && firstSpecificity === secondSpecificity;
 }
 
 export {
   addSpecificity,
   clearSpecificityCache,
+  SpecificityOverflowError,
+  ZERO_SPECIFICITY,
   compareSpecificity,
   getRuleSpecificityRange,
   maximumRuleSpecificity,

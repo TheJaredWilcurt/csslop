@@ -5,7 +5,14 @@
  *       every sibling in between.
  */
 
-import { getEntryWrittenLeafProperties } from './declaration-writes.js';
+import {
+  ALL_LEAF_ID,
+  createLeafSet,
+  getEntryWrittenLeafProperties,
+  leafSetHas,
+  leafSetHasAll,
+  unionLeafSets
+} from './declaration-writes.js';
 import { boundPlainRuleSpecificity } from './reordering.js';
 import {
   findFirstPositionAtLeast,
@@ -13,12 +20,12 @@ import {
 } from './sorted-indexes.js';
 
 /**
- * The property that resets every other property, so writing it contests any
- * property at all.
+ * The leaf id of the property that resets every other property, so writing it
+ * contests any property at all.
  *
- * @type {string}
+ * @type {number}
  */
-const ALL_PROPERTIES = 'all';
+const ALL_PROPERTIES = ALL_LEAF_ID;
 
 /**
  * Adds every index of an ascending list that comes after a bound to a set.
@@ -75,7 +82,7 @@ function createEmittedRuleIndex (emittedEntries) {
     }
     const writtenProperties = getEntryWrittenLeafProperties(entry);
     writtenPropertiesByIndex[index] = writtenProperties;
-    if (writtenProperties.size) {
+    if (writtenProperties.length) {
       insertSortedIndex(writingIndexes, index);
     }
     for (const property of writtenProperties) {
@@ -99,16 +106,16 @@ function createEmittedRuleIndex (emittedEntries) {
     }
     const parentProperties = writtenPropertiesByIndex[parentIndex];
     const addedProperties = [...getEntryWrittenLeafProperties(nestedRule)].filter((property) => {
-      return !parentProperties.has(property);
+      return !leafSetHas(parentProperties, property);
     });
     if (!addedProperties.length) {
       return;
     }
-    if (!parentProperties.size) {
+    if (!parentProperties.length) {
       insertSortedIndex(writingIndexes, parentIndex);
     }
     // The sets may be shared with other lookups, so they are never changed in place
-    writtenPropertiesByIndex[parentIndex] = new Set([...parentProperties, ...addedProperties]);
+    writtenPropertiesByIndex[parentIndex] = unionLeafSets(parentProperties, createLeafSet(addedProperties));
     for (const property of addedProperties) {
       addWriter(property, parentIndex);
     }
@@ -116,11 +123,11 @@ function createEmittedRuleIndex (emittedEntries) {
 
   function findOverlappingIndexesAfter (properties, afterIndex) {
     const overlappingIndexes = new Set();
-    if (!properties.size) {
+    if (!properties.length) {
       return overlappingIndexes;
     }
     indexNewEntries();
-    if (properties.has(ALL_PROPERTIES)) {
+    if (leafSetHasAll(properties)) {
       addIndexesAfter(overlappingIndexes, writingIndexes, afterIndex);
       return overlappingIndexes;
     }

@@ -12,6 +12,15 @@
  *       Numbers are `f64`, so arithmetic, comparisons, and `NaN` behave
  *       exactly as they do in JavaScript.
  *
+ *       A compiler targets one of two kinds of module. A `strings` module
+ *       reads strings the runtime copies into its memory. A `heap` module
+ *       reads the numeric tables of the heap arena (`src/rules/optimize/heap.js`)
+ *       instead, as `heap.int32[index]` and `heap.float64[index]`, since the
+ *       built library places the arena in that module's memory, where
+ *       JavaScript and WebAssembly share it without copying anything. Every
+ *       index such code reads must be a whole number within the arena, which
+ *       is how the arena is meant to be read anyway.
+ *
  *       A string is a pointer and a length into linear memory, holding one
  *       byte per character. The runtime only ever copies ASCII strings in,
  *       where one byte is exactly one UTF-16 code unit, and leaves any other
@@ -277,18 +286,36 @@ function collectMutatedNames (ast) {
 }
 
 /**
+ * The heap arena's views, and how many bytes each of their items spans.
+ */
+const HEAP_VIEWS = {
+  int32: { load: 'i32.load', shift: 2, toNumber: 'f64.convert_i32_s' },
+  float64: { load: 'f64.load', shift: 3, toNumber: null }
+};
+
+/**
  * Creates a compiler for the modules under a root folder.
  *
- * @param  {string} root  The folder module ids are written relative to.
- * @return {object}       The compiler.
+ * @param  {string} root              The folder module ids are written relative to.
+ * @param  {object} [options]         How to compile.
+ * @param  {string} [options.target]  `strings`, the default, for a module that reads strings, or `heap` for one that reads the heap arena.
+ * @param  {object} [options.heap]    Where the heap arena is declared, as its `module` path and the `name` of its views.
+ * @return {object}                   The compiler.
  */
-function createCompiler (root) {
+function createCompiler (root, options = {}) {
+  const target = options.target || 'strings';
+  const heapBinding = options.heap ? {
+    id: relative(root, resolve(root, options.heap.module)).replaceAll('\\', '/'),
+    name: options.heap.name
+  } : null;
   const modules = new Map();
   const functions = new Map();
   const strings = new Map();
   let functionCount = 0;
   let dataSize = 0;
-  stringConstant(UNDEFINED);
+  if (target === 'strings') {
+    stringConstant(UNDEFINED);
+  }
 
   function loadModule (path) {
     const absolutePath = resolve(path);
@@ -424,6 +451,9 @@ function createCompiler (root) {
   }
 
   function compileStringLiteral (node, value) {
+    if (target !== 'strings') {
+      unsupported(node, 'uses a string, which only a strings module can');
+    }
     if (!/^[\0-\x7F]*$/.test(value)) {
       unsupported(node, 'uses a string constant with characters outside ASCII');
     }
@@ -478,6 +508,9 @@ function createCompiler (root) {
           unsupported(param, 'has a default, rest, or destructured parameter');
         }
         let type = JSDOC_TYPES[jsdoc.params.get(param.name)];
+        if (type === STRING && target !== 'strings') {
+          unsupported(param, 'takes a string, which only a strings module can');
+        }
         if (type === STRING && characterParams[record.params.length]) {
           type = CHARACTER;
         }
@@ -917,7 +950,41 @@ function createCompiler (root) {
     return unsupported(node, 'reads `' + node.name + '`, which is not a local, a parameter, or a constant number or string');
   }
 
+  /**
+   * Finds which view of the heap arena a member expression reads from, when it
+   * reads `heap.int32` or `heap.float64` of the arena's own `heap`.
+   *
+   * @param  {object}      context  The function being compiled.
+   * @param  {object}      node     The expression the view is indexed from.
+   * @return {object|null}          The view, or null when the expression is not one.
+   */
+  function findHeapView (context, node) {
+    if (
+      target !== 'heap' ||
+      !heapBinding ||
+      node.type !== 'MemberExpression' ||
+      node.computed ||
+      node.object.type !== 'Identifier' ||
+      lookupLocal(context, node.object.name)
+    ) {
+      return null;
+    }
+    const binding = resolveBinding(context.record.module, node.object.name);
+    if (binding?.module.id !== heapBinding.id || binding.name !== heapBinding.name) {
+      return null;
+    }
+    return Object.hasOwn(HEAP_VIEWS, node.property.name) ? HEAP_VIEWS[node.property.name] : null;
+  }
+
   function compileMemberExpression (context, node) {
+    const heapView = node.computed ? findHeapView(context, node.object) : null;
+    if (heapView) {
+      const index = compileExpression(context, node.property);
+      expectType(node.property, index, NUMBER);
+      const address = '(i32.shl (i32.trunc_sat_f64_s ' + index.code + ') (i32.const ' + heapView.shift + '))';
+      const load = '(' + heapView.load + ' ' + address + ')';
+      return { type: NUMBER, code: heapView.toNumber ? '(' + heapView.toNumber + ' ' + load + ')' : load };
+    }
     if (!node.computed && node.object.type === 'Identifier' && !lookupLocal(context, node.object.name)) {
       const constant = resolveConstant(context.record.module, node.object.name);
       if (constant?.kind === 'object' && constant.members.has(node.property.name)) {
@@ -1173,12 +1240,14 @@ function createCompiler (root) {
     // Strings are copied in after the constants, on a 16 byte boundary
     const stringBase = Math.ceil(dataSize / 16) * 16;
     const compiledFunctions = [...functions.values()].filter((record) => !record.error);
+    // A heap module's memory is the arena itself, which the runtime grows as
+    // the arena asks, starting from the size the arena starts at
+    const memory = target === 'strings' ?
+      ['(memory (export "memory") 1)', '(global (export "stringBase") i32 (i32.const ' + stringBase + '))', ...data, RUNTIME_HELPERS] :
+      ['(memory (export "memory") 16)'];
     const text = [
       '(module',
-      '(memory (export "memory") 1)',
-      '(global (export "stringBase") i32 (i32.const ' + stringBase + '))',
-      ...data,
-      RUNTIME_HELPERS,
+      ...memory,
       ...compiledFunctions.map((record) => record.code),
       ...exports,
       ')'
@@ -1200,6 +1269,7 @@ function createCompiler (root) {
       return {
         binary: wasmModule.emitBinary(),
         text: wasmModule.emitText(),
+        target,
         kernels: kernels.map((record) => {
           return {
             id: record.key,

@@ -6,10 +6,13 @@ import { readPositionalLonghandValue } from '../../declarations/fold.js';
 import { splitImportantFlag } from '../../utilities.js';
 
 import {
+  ALL_LEAF_ID,
+  createLeafAccumulator,
   expandToOverridableProperties,
   getEntryWrittenLeafProperties,
   isImportantDeclaration,
   isPropertyDeclaration,
+  leafSetHasAll,
   propertySetsOverlap
 } from './declaration-writes.js';
 import { normalizeSelector } from './selector-normalization.js';
@@ -457,7 +460,7 @@ function recordRuleWrites (lastWritingRuleIndex, entries, ruleIndex) {
       for (const leafProperty of expandToOverridableProperties(entry.property)) {
         lastWritingRuleIndex.ruleIndexByLeafProperty.set(leafProperty, ruleIndex);
         lastWritingRuleIndex.ruleIndexWritingAnything = ruleIndex;
-        if (leafProperty === 'all') {
+        if (leafProperty === ALL_LEAF_ID) {
           lastWritingRuleIndex.ruleIndexWritingAll = ruleIndex;
         }
       }
@@ -481,10 +484,10 @@ function recordRuleWrites (lastWritingRuleIndex, entries, ruleIndex) {
  * @return {number}                       The position of that rule, or -1 when no settled rule writes one.
  */
 function findLastWritingRuleIndex (lastWritingRuleIndex, leafProperties) {
-  if (!leafProperties.size) {
+  if (!leafProperties.length) {
     return -1;
   }
-  if (leafProperties.has('all')) {
+  if (leafSetHasAll(leafProperties)) {
     return lastWritingRuleIndex.ruleIndexWritingAnything;
   }
   let lastRuleIndex = lastWritingRuleIndex.ruleIndexWritingAll;
@@ -579,13 +582,11 @@ function isSettledByEarlierRule (rules, rule, declaration, declaredProperties, l
  * @return {Array}                        The declarations of the rule that are kept.
  */
 function removeDeclarationsSettledEarlier (rules, rule, lastWritingRuleIndex) {
-  const writtenWithinRule = new Set();
+  const writtenWithinRule = createLeafAccumulator();
   return rule.declarations.filter((declaration) => {
     const declaredProperties = expandToOverridableProperties(declaration.property);
-    const hasEarlierWriteWithinRule = propertySetsOverlap(writtenWithinRule, declaredProperties);
-    for (const leafProperty of declaredProperties) {
-      writtenWithinRule.add(leafProperty);
-    }
+    const hasEarlierWriteWithinRule = writtenWithinRule.overlaps(declaredProperties);
+    writtenWithinRule.add(declaredProperties);
     if (hasEarlierWriteWithinRule) {
       return true;
     }

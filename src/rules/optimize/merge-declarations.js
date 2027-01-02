@@ -19,10 +19,12 @@ import {
 } from '../selectors.js';
 
 import {
+  ALL_LEAF_ID,
   collectWrittenLeafProperties,
   expandToOverridableProperties,
   getEntryWrittenLeafProperties,
   isPropertyDeclaration,
+  leafSetHasAll,
   propertySetsOverlap
 } from './declaration-writes.js';
 import {
@@ -1085,10 +1087,10 @@ function recordFoldEntry (foldIndex, entry, index) {
     return;
   }
   const writtenProperties = getFoldEntryWrites(foldIndex, entry);
-  if (writtenProperties.size) {
+  if (writtenProperties.length) {
     foldIndex.lastWriterIndex = index;
   }
-  if (writtenProperties.has('all')) {
+  if (leafSetHasAll(writtenProperties)) {
     foldIndex.lastAllWriterIndex = index;
   }
   for (const property of writtenProperties) {
@@ -1108,10 +1110,10 @@ function recordFoldEntry (foldIndex, entry, index) {
  */
 function findFoldStopIndex (foldIndex, ruleWrites) {
   let stopIndex = foldIndex.lastBarrierIndex;
-  if (!ruleWrites.size) {
+  if (!ruleWrites.length) {
     return stopIndex;
   }
-  if (ruleWrites.has('all')) {
+  if (leafSetHasAll(ruleWrites)) {
     return Math.max(stopIndex, foldIndex.lastWriterIndex);
   }
   stopIndex = Math.max(stopIndex, foldIndex.lastAllWriterIndex);
@@ -1275,14 +1277,12 @@ function getRunMeasureContext () {
  * @return {object} The run measuring context.
  */
 function createRunMeasureContext () {
-  const internLeafProperty = createInterner();
   const internProperty = createInterner();
   const internSelector = createInterner();
   const pairIdsByProperty = new Map();
-  const leafIdsByProperty = new Map();
   let pairCount = 0;
   return {
-    allLeafId: internLeafProperty('all'),
+    allLeafId: ALL_LEAF_ID,
     commonProperties: createIdSet(),
     firstPairs: createIdSet(),
     keptLeaves: createIdSet(),
@@ -1315,17 +1315,10 @@ function createRunMeasureContext () {
      * Returns the ids of the leaf properties `expandToOverridableProperties`
      * reports for a property.
      *
-     * @param  {string}        property  The property name.
-     * @return {Array<number>}           The leaf property ids.
+     * @param  {string}     property  The property name.
+     * @return {Int32Array}           The leaf property ids.
      */
-    getLeafIds: function (property) {
-      let leafIds = leafIdsByProperty.get(property);
-      if (!leafIds) {
-        leafIds = [...expandToOverridableProperties(property)].map(internLeafProperty);
-        leafIdsByProperty.set(property, leafIds);
-      }
-      return leafIds;
-    }
+    getLeafIds: expandToOverridableProperties
   };
 }
 

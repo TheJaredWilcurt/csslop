@@ -11,9 +11,12 @@ import {
 } from '../normalize.js';
 
 import {
+  ALL_LEAF_ID,
+  createLeafAccumulator,
   expandToOverridableProperties,
   getEntryWrittenLeafProperties,
   isPropertyDeclaration,
+  leafSetHasAll,
   propertySetsOverlap
 } from './declaration-writes.js';
 import { findFirstPositionAtLeast } from './sorted-indexes.js';
@@ -21,7 +24,8 @@ import {
   addSpecificity,
   compareSpecificity,
   maximumRuleSpecificity,
-  minimumRuleSpecificity
+  minimumRuleSpecificity,
+  ZERO_SPECIFICITY
 } from './specificity.js';
 
 /**
@@ -332,12 +336,12 @@ function describeDeclarationWrite (declaration) {
  * making it. Nested rules add their selectors' specificity to the rule they are
  * nested in, as they only match through it.
  *
- * @param  {Array} entries            The AST entries to search.
- * @param  {Array} [baseSpecificity]  The specificity the entries are nested under.
- * @param  {Array} [writes]           The list the writes are added to.
- * @return {Array}                    The writes, each as `{ leafProperty, specificity, description }`.
+ * @param  {Array}  entries            The AST entries to search.
+ * @param  {number} [baseSpecificity]  The specificity the entries are nested under.
+ * @param  {Array}  [writes]           The list the writes are added to.
+ * @return {Array}                     The writes, each as `{ leafProperty, specificity, description }`.
  */
-function collectLeafWrites (entries, baseSpecificity = [0, 0, 0], writes = []) {
+function collectLeafWrites (entries, baseSpecificity = ZERO_SPECIFICITY, writes = []) {
   for (const entry of entries) {
     if (isPropertyDeclaration(entry)) {
       const description = describeDeclarationWrite(entry);
@@ -407,9 +411,9 @@ function createEntryWriteLookup () {
  */
 function isContestedByMediaWrites (entry, writeIndex, range, writeLookup) {
   const entryProperties = writeLookup.writtenProperties(entry);
-  const resetAllWrites = writeIndex.writesByLeaf.get('all');
-  if (entryProperties.has('all') || (resetAllWrites && hasPositionInRange(resetAllWrites.positions, range))) {
-    return entryProperties.size > 0 && hasPositionInRange(writeIndex.writingPositions, range);
+  const resetAllWrites = writeIndex.writesByLeaf.get(ALL_LEAF_ID);
+  if (leafSetHasAll(entryProperties) || (resetAllWrites && hasPositionInRange(resetAllWrites.positions, range))) {
+    return entryProperties.length > 0 && hasPositionInRange(writeIndex.writingPositions, range);
   }
   const weakestEntrySpecificity = minimumRuleSpecificity(entry.selectors || []);
   return writeLookup.leafWrites(entry).some((entryWrite) => {
@@ -576,7 +580,7 @@ function reorderEntriesAroundRepeatedMedia (rules, earlierIndex, mediaIndex, wri
   });
   const entriesBeforeMedia = [];
   const entriesAfterMedia = [];
-  const propertiesAfterMedia = new Set();
+  const propertiesAfterMedia = createLeafAccumulator();
 
   for (let entryIndex = 0; entryIndex < entriesBetween.length; entryIndex++) {
     const entry = entriesBetween[entryIndex];
@@ -593,16 +597,14 @@ function reorderEntriesAroundRepeatedMedia (rules, earlierIndex, mediaIndex, wri
     // Failing that, it moves below the block when the blocks that follow it,
     // which are the only blocks that pass it, cannot change its cascade.
     const entryWrites = writeLookup.writtenProperties(entry);
-    const crossesEntriesAfter = propertySetsOverlap(propertiesAfterMedia, entryWrites);
+    const crossesEntriesAfter = propertiesAfterMedia.overlaps(entryWrites);
     const blocksBefore = { after: -2, before: entryIndex };
     const blocksAfter = { after: entryIndex, before: Infinity };
     if (!crossesEntriesAfter && !isContestedByMediaWrites(entry, mediaWriteIndex, blocksBefore, writeLookup)) {
       entriesBeforeMedia.push(entry);
     } else if (!isContestedByMediaWrites(entry, mediaWriteIndex, blocksAfter, writeLookup)) {
       entriesAfterMedia.push(entry);
-      for (const property of entryWrites) {
-        propertiesAfterMedia.add(property);
-      }
+      propertiesAfterMedia.add(entryWrites);
     } else {
       return null;
     }

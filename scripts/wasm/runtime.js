@@ -1,15 +1,20 @@
 /**
- * @file Loads the WebAssembly kernels compiled from `/src` and swaps them in
- *       for their JavaScript versions. This file ships in the built library,
- *       so it only uses what every JavaScript environment has: it never
- *       fetches or reads a file, and it falls back to the JavaScript version
- *       of every kernel wherever WebAssembly is missing or refused.
+ * @file Loads the WebAssembly modules compiled from `/src` and swaps their
+ *       kernels in for the JavaScript versions. This file ships in the built
+ *       library, so it only uses what every JavaScript environment has: it
+ *       never fetches or reads a file, and it falls back to the JavaScript
+ *       version of every kernel wherever WebAssembly is missing or refused.
+ *
+ *       A `strings` module reads strings, which are copied into its memory
+ *       before each call. A `heap` module reads the numeric tables of the heap
+ *       arena, which is placed in the module's memory, so JavaScript builds
+ *       the tables and WebAssembly reads them without anything being copied.
  */
 
 const PAGE_SIZE = 65536;
 
 /**
- * Decodes the base64 the WebAssembly module is embedded as.
+ * Decodes the base64 a WebAssembly module is embedded as.
  *
  * @param  {string}     base64  The encoded module.
  * @return {Uint8Array}         The module's bytes.
@@ -30,8 +35,8 @@ function decodeBase64 (base64) {
 }
 
 /**
- * Creates the runtime that owns the WebAssembly instance, copies strings into
- * its memory, and decides which version of each kernel is in use.
+ * Creates the functions that copy a `strings` module's string arguments into
+ * its memory.
  *
  * Strings are copied in with `TextEncoder.encodeInto`, which runs at native
  * speed, and only when every character is ASCII, so that each byte in memory
@@ -39,23 +44,16 @@ function decodeBase64 (base64) {
  * to the JavaScript version of the kernel. The last string copied in is
  * remembered, so scanning the same text again and again copies it only once.
  *
- * @param  {string}  base64            The WebAssembly module, base64 encoded.
- * @param  {object}  wrappers          For each kernel id, a function that builds the wrapper which stages its arguments and calls the kernel.
- * @param  {boolean} enabledByDefault  Whether the WebAssembly kernels are used until `setEnabled` says otherwise.
- * @return {object}                    The runtime.
+ * @param  {object} instanceExports  The module instance's exports.
+ * @param  {object} encoder          A `TextEncoder`.
+ * @return {object}                  The `stageText`, `stageExtraText`, and `release` functions, and the `stringBase`.
  */
-function createWasmRuntime (base64, wrappers, enabledByDefault) {
-  const kernels = new Map();
-  let enabled = enabledByDefault;
-  let enabledIds = null;
-  let instanceExports = null;
-  let memoryBytes = null;
-  let stringBase = 0;
+function createStringStaging (instanceExports, encoder) {
+  const stringBase = instanceExports.stringBase.value;
+  let memoryBytes = new Uint8Array(instanceExports.memory.buffer);
   let stagedText = null;
   let stagedLength = 0;
   let nonAsciiText = null;
-  let unavailableReason = null;
-  const encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
 
   function ensureCapacity (end) {
     if (end > memoryBytes.length) {
@@ -64,13 +62,6 @@ function createWasmRuntime (base64, wrappers, enabledByDefault) {
     }
   }
 
-  /**
-   * Copies a string into memory at an offset past the string base.
-   *
-   * @param  {string} text    The string.
-   * @param  {number} offset  Where to copy it, past the string base.
-   * @return {number}         The string's length, or -1 when it cannot be copied.
-   */
   function copyIn (text, offset) {
     if (typeof text !== 'string' || text === nonAsciiText) {
       return -1;
@@ -86,38 +77,92 @@ function createWasmRuntime (base64, wrappers, enabledByDefault) {
     return length;
   }
 
-  /**
-   * Copies a kernel's first string argument in, unless it is already there.
-   *
-   * @param  {string} text  The string.
-   * @return {number}       The string's length, or -1 when it cannot be copied.
-   */
-  function stageText (text) {
-    if (text === stagedText) {
-      return stagedLength;
+  return {
+    stringBase,
+    /**
+     * Copies a kernel's first string argument in, unless it is already there.
+     *
+     * @param  {string} text  The string.
+     * @return {number}       The string's length, or -1 when it cannot be copied.
+     */
+    stageText: function (text) {
+      if (text === stagedText) {
+        return stagedLength;
+      }
+      const length = copyIn(text, 0);
+      if (length >= 0) {
+        stagedText = text;
+        stagedLength = length;
+      }
+      return length;
+    },
+    /**
+     * Copies any further string argument in, just past the first one.
+     *
+     * @param  {string} text    The string.
+     * @param  {number} offset  Where to copy it, past the string base.
+     * @return {number}         The string's length, or -1 when it cannot be copied.
+     */
+    stageExtraText: copyIn,
+    /**
+     * Forgets the string last copied in, so it can be garbage collected.
+     */
+    release: function () {
+      stagedText = null;
+      nonAsciiText = null;
     }
-    const length = copyIn(text, 0);
-    if (length >= 0) {
-      stagedText = text;
-      stagedLength = length;
+  };
+}
+
+/**
+ * Creates the runtime that owns the WebAssembly instances and decides which
+ * version of each kernel is in use.
+ *
+ * @param  {Array<object>} descriptions  Each module's `name`, `target`, `base64`, `enabledByDefault`, and `wrappers`, which for each kernel id is a function that builds the wrapper which checks and stages its arguments and calls the kernel.
+ * @return {object}                      The runtime.
+ */
+function createWasmRuntime (descriptions) {
+  const encoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+  const kernels = new Map();
+  const heapMemoryUsers = [];
+  const placedHeapMemoryUsers = new Set();
+  // Null follows each module's default, true and false switch every kernel,
+  // and a set switches on just the kernels it holds
+  let selection = null;
+
+  const modules = descriptions.map((description) => {
+    return {
+      description,
+      instanceExports: null,
+      staging: null,
+      reason: null
+    };
+  });
+  const moduleByKernelId = new Map();
+  for (const module of modules) {
+    for (const id of Object.keys(module.description.wrappers)) {
+      moduleByKernelId.set(id, module);
     }
-    return length;
   }
 
-  /**
-   * Copies any further string argument in, just past the first one.
-   *
-   * @param  {string} text    The string.
-   * @param  {number} offset  Where to copy it, past the string base.
-   * @return {number}         The string's length, or -1 when it cannot be copied.
-   */
-  function stageExtraText (text, offset) {
-    return copyIn(text, offset);
+  function isSelected (id, module) {
+    if (selection === null) {
+      return module.description.enabledByDefault;
+    }
+    return typeof selection === 'boolean' ? selection : selection.has(id);
   }
 
   function applyKernel (id, kernel) {
-    if (enabled && instanceExports && (!enabledIds || enabledIds.has(id))) {
-      kernel.wasm = kernel.wasm || wrappers[id](stageText, stageExtraText, stringBase, kernel.js, instanceExports[id]);
+    const module = moduleByKernelId.get(id);
+    if (module?.instanceExports && isSelected(id, module)) {
+      const staging = module.staging || {};
+      kernel.wasm = kernel.wasm || module.description.wrappers[id](
+        staging.stageText,
+        staging.stageExtraText,
+        staging.stringBase,
+        kernel.js,
+        module.instanceExports[id]
+      );
       kernel.set(kernel.wasm);
     } else {
       kernel.set(kernel.js);
@@ -130,38 +175,64 @@ function createWasmRuntime (base64, wrappers, enabledByDefault) {
     }
   }
 
-  function activate (module) {
-    const instance = new WebAssembly.Instance(module, {});
-    instanceExports = instance.exports;
-    stringBase = instanceExports.stringBase.value;
-    memoryBytes = new Uint8Array(instanceExports.memory.buffer);
+  // Placing the arena discards what it holds, so each user is only handed
+  // the memory once, which happens before the first minification uses it,
+  // or between two minifications when the module compiles asynchronously
+  function placeHeaps () {
+    const heapModule = modules.find((module) => {
+      return module.description.target === 'heap' && module.instanceExports;
+    });
+    if (!heapModule) {
+      return;
+    }
+    for (const useHeapMemory of heapMemoryUsers) {
+      if (!placedHeapMemoryUsers.has(useHeapMemory)) {
+        placedHeapMemoryUsers.add(useHeapMemory);
+        useHeapMemory(heapModule.instanceExports.memory);
+      }
+    }
+  }
+
+  function activate (module, compiledModule) {
+    module.instanceExports = new WebAssembly.Instance(compiledModule, {}).exports;
+    if (module.description.target === 'strings') {
+      module.staging = createStringStaging(module.instanceExports, encoder);
+    }
+    placeHeaps();
     applyAllKernels();
     return true;
   }
 
-  function markUnavailable (error) {
-    unavailableReason = String(error?.message || error);
-    return false;
-  }
-
-  let ready;
-  if (typeof WebAssembly !== 'object' || !encoder) {
-    ready = Promise.resolve(markUnavailable('WebAssembly or TextEncoder is not available'));
-  } else {
-    const bytes = decodeBase64(base64);
+  function load (module) {
+    if (typeof WebAssembly !== 'object' || !encoder) {
+      module.reason = 'WebAssembly or TextEncoder is not available';
+      return Promise.resolve(false);
+    }
+    const markUnavailable = function (error) {
+      module.reason = String(error?.message || error);
+      return false;
+    };
+    const bytes = decodeBase64(module.description.base64);
     try {
       // Compiling synchronously lets the very first minification use the
       // kernels. Where that is refused, such as for large modules on a
-      // browser's main thread, the kernels switch over once it compiles.
-      ready = Promise.resolve(activate(new WebAssembly.Module(bytes)));
+      // browser's main thread, the kernels switch over once it compiles,
+      // which only ever happens between two minifications.
+      return Promise.resolve(activate(module, new WebAssembly.Module(bytes)));
     } catch {
-      ready = WebAssembly.compile(bytes).then(activate, markUnavailable);
+      return WebAssembly.compile(bytes).then((compiledModule) => {
+        return activate(module, compiledModule);
+      }).catch(markUnavailable);
     }
   }
 
+  const ready = Promise.all(modules.map(load)).then((loaded) => {
+    return loaded.every(Boolean);
+  });
+
   return {
     /**
-     * Resolves once the WebAssembly kernels are in use, to whether they are.
+     * Resolves once every WebAssembly module has loaded, to whether they all did.
      *
      * @type {Promise<boolean>}
      */
@@ -170,9 +241,9 @@ function createWasmRuntime (base64, wrappers, enabledByDefault) {
     /**
      * Registers a kernel, so the runtime can switch it between versions.
      *
-     * @param {string}                                               id   The kernel's id, the module and function it was compiled from.
-     * @param {function(string, number): (number|boolean)}           js   The JavaScript version.
-     * @param {function(function(string, number): (number|boolean))} set  Puts a version in use.
+     * @param {string}                                                                 id   The kernel's id, the module and function it was compiled from.
+     * @param {function(...(number|boolean|string)): (number|boolean)}                 js   The JavaScript version.
+     * @param {function(function(...(number|boolean|string)): (number|boolean)): void} set  Puts a version in use.
      */
     register: function (id, js, set) {
       const kernel = { js, set, wasm: null };
@@ -181,13 +252,27 @@ function createWasmRuntime (base64, wrappers, enabledByDefault) {
     },
 
     /**
+     * Registers the function that places the heap arena in a memory, which is
+     * handed the memory of the `heap` module once it loads.
+     *
+     * @param {function(WebAssembly.Memory): void} useHeapMemory  Places the arena in a memory.
+     */
+    registerHeap: function (useHeapMemory) {
+      heapMemoryUsers.push(useHeapMemory);
+      placeHeaps();
+    },
+
+    /**
      * Switches the kernels to their WebAssembly or their JavaScript versions.
      *
-     * @param {boolean|Array<string>} useWasm  Whether to use the WebAssembly versions, where they are available, or the ids of the only kernels to use them for.
+     * @param {boolean|Array<string>|null} useWasm  Whether to use the WebAssembly version of every kernel, where available, or the ids of the only kernels to use it for, or null for each module's default.
      */
     setEnabled: function (useWasm) {
-      enabled = Boolean(useWasm);
-      enabledIds = Array.isArray(useWasm) ? new Set(useWasm) : null;
+      if (useWasm === null || typeof useWasm === 'boolean') {
+        selection = useWasm;
+      } else {
+        selection = new Set(useWasm);
+      }
       applyAllKernels();
     },
 
@@ -196,22 +281,32 @@ function createWasmRuntime (base64, wrappers, enabledByDefault) {
      * collected once a minification pass no longer needs it.
      */
     release: function () {
-      stagedText = null;
-      nonAsciiText = null;
+      for (const module of modules) {
+        module.staging?.release();
+      }
     },
 
     /**
      * Reports which version of the kernels is in use, and why.
      *
-     * @return {object} Whether WebAssembly is available and enabled, the kernel ids, and why it is unavailable.
+     * @return {object} Whether every module loaded, whether any kernel runs as WebAssembly, the ids of those that do, and each module's state.
      */
     status: function () {
+      const activeKernels = [...kernels.keys()].filter((id) => {
+        const module = moduleByKernelId.get(id);
+        return Boolean(module?.instanceExports) && isSelected(id, module);
+      });
       return {
-        available: Boolean(instanceExports),
-        enabled,
-        active: Boolean(instanceExports) && enabled,
-        kernels: [...kernels.keys()].filter((id) => !enabledIds || enabledIds.has(id)),
-        reason: unavailableReason
+        available: modules.every((module) => module.instanceExports),
+        active: activeKernels.length > 0,
+        kernels: activeKernels,
+        modules: modules.map((module) => {
+          return {
+            name: module.description.name,
+            available: Boolean(module.instanceExports),
+            reason: module.reason
+          };
+        })
       };
     }
   };

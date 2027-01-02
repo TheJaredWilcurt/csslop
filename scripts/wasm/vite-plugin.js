@@ -57,24 +57,37 @@ function writeWrapperFactory (kernel) {
 }
 
 /**
- * Writes the virtual module that embeds the WebAssembly and exposes the
- * runtime to the kernel modules and the library entry.
+ * Writes the virtual module that embeds the WebAssembly modules and exposes
+ * the runtime to the kernel modules, the heap arena, and the library entry.
  *
- * @param  {object}  compiled          The output of the compiler.
- * @param  {boolean} enabledByDefault  Whether the kernels run as WebAssembly unless switched off.
- * @return {string}                    The module's source.
+ * @param  {Array<object>} modules  Each module's `description` from `kernels.js`, and its `compiled` output.
+ * @return {string}                 The module's source.
  */
-function writeVirtualModule (compiled, enabledByDefault) {
-  const wrappers = compiled.kernels.map((kernel) => {
-    return JSON.stringify(kernel.id) + ': ' + writeWrapperFactory(kernel);
+function writeVirtualModule (modules) {
+  const descriptions = modules.map(({ description, compiled }) => {
+    const wrappers = compiled.kernels.map((kernel) => {
+      return JSON.stringify(kernel.id) + ': ' + writeWrapperFactory(kernel);
+    });
+    return [
+      '{',
+      'name: ' + JSON.stringify(description.name) + ',',
+      'target: ' + JSON.stringify(description.target) + ',',
+      'enabledByDefault: ' + Boolean(description.enabledByDefault) + ',',
+      'base64: ' + JSON.stringify(Buffer.from(compiled.binary).toString('base64')) + ',',
+      'wrappers: {',
+      wrappers.join(',\n'),
+      '}',
+      '}'
+    ].join('\n');
   });
   return [
     'import { createWasmRuntime } from ' + JSON.stringify(RUNTIME_PATH.replaceAll('\\', '/')) + ';',
     '',
-    'const runtime = createWasmRuntime(' + JSON.stringify(Buffer.from(compiled.binary).toString('base64')) + ', {',
-    wrappers.join(',\n'),
-    '}, ' + Boolean(enabledByDefault) + ');',
+    'const runtime = createWasmRuntime([',
+    descriptions.join(',\n'),
+    ']);',
     '',
+    'export const registerWasmHeap = runtime.registerHeap;',
     'export const registerWasmKernel = runtime.register;',
     'export const releaseWasmMemory = runtime.release;',
     'export const setWasmEnabled = runtime.setEnabled;',
@@ -130,19 +143,43 @@ function transformKernelModule (code, kernels, id) {
 }
 
 /**
+ * Hands the heap arena's `useHeapMemory` to the runtime, which places the
+ * arena in the `heap` module's memory once that module loads.
+ *
+ * @param  {string} code           The heap arena module's source.
+ * @param  {string} useMemoryName  The name of the function that places the arena in a memory.
+ * @param  {string} id             The module's path, for the source map.
+ * @return {object}                The transformed code and its source map.
+ */
+function transformHeapModule (code, useMemoryName, id) {
+  const output = new MagicString(code);
+  output.prepend('import { registerWasmHeap as __registerWasmHeap } from \'' + VIRTUAL_MODULE_ID + '\';\n');
+  output.append('\n__registerWasmHeap(' + useMemoryName + ');\n');
+  return {
+    code: output.toString(),
+    map: output.generateMap({ hires: true, source: id, includeContent: true })
+  };
+}
+
+/**
  * Creates the plugin.
  *
- * @param  {object}  options                   The plugin options.
- * @param  {object}  options.compiled          The output of the compiler.
- * @param  {string}  options.root              The folder the kernel module ids are relative to.
- * @param  {boolean} options.enabledByDefault  Whether the kernels run as WebAssembly unless switched off.
- * @return {object}                            The Vite plugin.
+ * @param  {object}        options          The plugin options.
+ * @param  {Array<object>} options.modules  Each module's `description` from `kernels.js`, and its `compiled` output.
+ * @param  {string}        options.root     The folder the kernel module ids are relative to.
+ * @return {object}                         The Vite plugin.
  */
-function csslopWasmPlugin ({ compiled, root, enabledByDefault }) {
+function csslopWasmPlugin ({ modules, root }) {
   const kernelsByPath = new Map();
-  for (const kernel of compiled.kernels) {
-    const path = resolve(root, kernel.module);
-    kernelsByPath.set(path, [...(kernelsByPath.get(path) || []), kernel]);
+  const heapPaths = new Map();
+  for (const { description, compiled } of modules) {
+    for (const kernel of compiled.kernels) {
+      const path = resolve(root, kernel.module);
+      kernelsByPath.set(path, [...(kernelsByPath.get(path) || []), kernel]);
+    }
+    if (description.heap) {
+      heapPaths.set(resolve(root, description.heap.module), description.heap.useMemory);
+    }
   }
   return {
     name: 'csslop-wasm',
@@ -150,11 +187,15 @@ function csslopWasmPlugin ({ compiled, root, enabledByDefault }) {
       return id === VIRTUAL_MODULE_ID ? RESOLVED_VIRTUAL_MODULE_ID : null;
     },
     load: function (id) {
-      return id === RESOLVED_VIRTUAL_MODULE_ID ? writeVirtualModule(compiled, enabledByDefault) : null;
+      return id === RESOLVED_VIRTUAL_MODULE_ID ? writeVirtualModule(modules) : null;
     },
     transform: function (code, id) {
-      const kernels = kernelsByPath.get(resolve(id.split('?')[0]));
-      return kernels ? transformKernelModule(code, kernels, id) : null;
+      const path = resolve(id.split('?')[0]);
+      const kernels = kernelsByPath.get(path);
+      if (kernels) {
+        return transformKernelModule(code, kernels, id);
+      }
+      return heapPaths.has(path) ? transformHeapModule(code, heapPaths.get(path), id) : null;
     }
   };
 }

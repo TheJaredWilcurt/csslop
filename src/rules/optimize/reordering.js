@@ -10,10 +10,13 @@ import {
 import { isNestedRule } from '../walk.js';
 
 import {
+  ALL_LEAF_ID,
   collectWrittenLeafProperties,
+  EMPTY_LEAF_SET,
   getBodyWrittenLeafProperties,
   getEntryWrittenLeafProperties,
   isImportantDeclaration,
+  leafSetHasAll,
   propertySetsOverlap
 } from './declaration-writes.js';
 import {
@@ -28,12 +31,6 @@ import {
   maxSelectorSpecificity
 } from './specificity.js';
 
-/**
- * An empty set of written properties, for a rule without a body.
- *
- * @type {Set<string>}
- */
-const NO_WRITTEN_PROPERTIES = new Set();
 
 /**
  * Builds a lookup that remembers the properties each rule's body writes,
@@ -48,7 +45,7 @@ function createWrittenPropertiesCache () {
   return (rule) => {
     let properties = propertiesByRule.get(rule);
     if (!properties) {
-      properties = rule.declarations ? getBodyWrittenLeafProperties(rule.declarations) : NO_WRITTEN_PROPERTIES;
+      properties = rule.declarations ? getBodyWrittenLeafProperties(rule.declarations) : EMPTY_LEAF_SET;
       propertiesByRule.set(rule, properties);
     }
     return properties;
@@ -101,7 +98,7 @@ function indexPropertyWrites (entries, getWrittenProperties) {
       continue;
     }
     const properties = getWrittenProperties(entry);
-    if (properties.size > 0) {
+    if (properties.length > 0) {
       writingIndexes.push(index);
     }
     for (const property of properties) {
@@ -175,8 +172,8 @@ function createWriteIndex (entries, getWrittenProperties) {
 
 /**
  * @typedef  {object} SpecificityBounds
- * @property {Array}  weakest            No declaration applies with less specificity than this.
- * @property {Array}  strongest          No declaration applies with more specificity than this.
+ * @property {number} weakest            No declaration applies with less specificity than this.
+ * @property {number} strongest          No declaration applies with more specificity than this.
  */
 
 /**
@@ -184,8 +181,8 @@ function createWriteIndex (entries, getWrittenProperties) {
  * specificity.
  *
  * @param  {SpecificityBounds|null} bounds     The bounds so far, or null when there are none yet.
- * @param  {Array}                  weakest    The weakest specificity to cover.
- * @param  {Array}                  strongest  The strongest specificity to cover.
+ * @param  {number}                 weakest    The weakest specificity to cover.
+ * @param  {number}                 strongest  The strongest specificity to cover.
  * @return {SpecificityBounds}                 The widened bounds.
  */
 function widenSpecificityBounds (bounds, weakest, strongest) {
@@ -343,14 +340,14 @@ function findLastBlockingIndex (movingRule, writeIndex, beforeIndex, passesOutra
   const { barrierIndexes, getWrittenProperties } = writeIndex;
   const movingProperties = getWrittenProperties(movingRule);
   const lastBarrierIndex = findLastIndexBefore(barrierIndexes, beforeIndex);
-  if (movingProperties.size === 0) {
+  if (movingProperties.length === 0) {
     return lastBarrierIndex;
   }
   const { indexesByProperty, writingIndexes } = writeIndex.getPropertyWrites();
-  if (movingProperties.has('all')) {
+  if (leafSetHasAll(movingProperties)) {
     return Math.max(lastBarrierIndex, findLastIndexBefore(writingIndexes, beforeIndex));
   }
-  let lastBlockingIndex = Math.max(lastBarrierIndex, findLastIndexBefore(indexesByProperty.get('all'), beforeIndex));
+  let lastBlockingIndex = Math.max(lastBarrierIndex, findLastIndexBefore(indexesByProperty.get(ALL_LEAF_ID), beforeIndex));
   // The moving rule's bounds affect every crossed sibling the same way, so
   // they are only worth bounding when outranked siblings may be passed over
   const movingBounds = passesOutrankedSiblings ? findWriteIndexRuleBounds(writeIndex, movingRule) : null;
@@ -388,7 +385,7 @@ function blocksMovingRule (move, entry, writeIndex) {
   if (!propertySetsOverlap(move.properties, siblingProperties)) {
     return false;
   }
-  if (!move.passesOutrankedSiblings || move.properties.has('all') || siblingProperties.has('all')) {
+  if (!move.passesOutrankedSiblings || leafSetHasAll(move.properties) || leafSetHasAll(siblingProperties)) {
     return true;
   }
   if (move.bounds === undefined) {
@@ -510,7 +507,7 @@ function canMoveDeclarationsAheadOfNestedRules (movedEntries, nestedEntries, par
   const movedProperties = collectWrittenLeafProperties(movedEntries.filter((entry) => {
     return !isNestedRule(entry);
   }));
-  if (!movedProperties.size) {
+  if (!movedProperties.length) {
     return true;
   }
   return !crossedEntries.some((nestedEntry) => {

@@ -19,6 +19,7 @@ import {
   clearOptimizationCaches,
   optimizeAndStringifyRuleList
 } from './rules/optimize/index.js';
+import { SpecificityOverflowError } from './rules/optimize/specificity.js';
 import { clearMinifiedSelectorListCache } from './rules/stringify.js';
 import { clearMinifiedValueCache } from './value/minify.js';
 
@@ -77,7 +78,16 @@ function minifyStylesheet (source) {
   const context = analyzeStylesheet(rules);
   rules = normalizeStylesheet(rules, context);
   rules = deduplicateStylesheet(rules);
-  const ruleStrings = optimizeAndStringifyRuleList(rules, context);
+  let ruleStrings;
+  try {
+    ruleStrings = optimizeAndStringifyRuleList(rules, context);
+  } catch (error) {
+    // A selector too heavy to compare exactly is left as it was written
+    if (error instanceof SpecificityOverflowError) {
+      return source;
+    }
+    throw error;
+  }
   return serializeStylesheet(ruleStrings);
 }
 
