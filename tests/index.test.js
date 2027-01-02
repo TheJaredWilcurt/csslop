@@ -5,9 +5,36 @@ import {
   readdirSync,
   readFileSync
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'path';
 
-import { minifyCSS } from '../index.js';
+/**
+ * Loads the library under test: the source by default, or the built library
+ * in `/dist` with `--dist` (ES module) or `--dist-cjs` (CommonJS), which fails
+ * unless its WebAssembly kernels are the ones running.
+ *
+ * @return {function(string): string} The minifyCSS function.
+ */
+async function loadLibrary () {
+  let library;
+  if (process.argv.includes('--dist-cjs')) {
+    library = createRequire(import.meta.url)('../dist/csslop.cjs');
+  } else if (process.argv.includes('--dist')) {
+    library = await import('../dist/csslop.js');
+  } else {
+    return (await import('../index.js')).minifyCSS;
+  }
+  library.setWasmEnabled(true);
+  await library.wasmReady;
+  const status = library.getWasmStatus();
+  if (!status.active) {
+    throw new Error('The WebAssembly kernels are not running: ' + status.reason);
+  }
+  console.log('Testing /dist with ' + status.kernels.length + ' WebAssembly kernels');
+  return library.minifyCSS;
+}
+
+const minifyCSS = await loadLibrary();
 
 let pass = 0;
 let fail = 0;
